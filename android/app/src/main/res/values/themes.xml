@@ -3,4 +3,11 @@
     <style name="Theme.YTMusic" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#FF0C0A0E</item>
     </style>
+    <!-- Referenced from AndroidManifest.xml for Android Auto / AAOS, which pull
+         colorAccent from it to style playback controls in the car. Keep the
+         accent in step with YtmTokens.AccentDefault. -->
+    <style name="Theme.YTMusic.Car" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#FF3048</item>
+        <item name="android:windowBackground">#FF0C0A0E</item>
+    </style>
 </resources>

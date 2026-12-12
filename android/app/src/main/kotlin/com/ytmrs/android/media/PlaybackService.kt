@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -44,22 +43,33 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionError
 import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.ytmrs.android.MainActivity
+import com.ytmrs.android.R
 import com.ytmrs.android.core.YtmRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import uniffi.ytm_android_ffi.FfiResolvedStream
 import uniffi.ytm_android_ffi.FfiTrack
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Background playback, MediaSession, AudioFocus, and Android Auto MediaLibraryService.
+ *
+ * Android Auto discovers this service through the manifest car meta-data and
+ * renders its own browse/playback UI on the car screen from the media tree
+ * below (see [AutoLibrary] for what the tree contains). Songs started from
+ * the car are adopted by `PlayerController` so the app's queue, lyrics and
+ * skip controls follow what the car is playing.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
@@ -69,6 +79,8 @@ class PlaybackService : MediaLibraryService() {
     private var player: ExoPlayer? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private lateinit var repository: YtmRepository
+    private val autoCache = AutoBrowseCache()
+    private val streamResolveCache = ConcurrentHashMap<String, FfiResolvedStream>()
 
     override fun onCreate() {
         super.onCreate()
@@ -109,7 +121,9 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(MergingAwareMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory)))
+            .setMediaSourceFactory(
+                MergingAwareMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory), ::resolveStreamBlocking),
+            )
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -202,12 +216,13 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val root = MediaItem.Builder()
-                .setMediaId(ROOT_ID)
+                .setMediaId(AutoLibrary.ROOT_ID)
                 .setMediaMetadata(
                     MediaMetadata.Builder()
-                        .setTitle("YT Music")
+                        .setTitle(getString(R.string.app_name))
                         .setIsBrowsable(true)
                         .setIsPlayable(false)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
                         .build(),
                 )
                 .build()
@@ -221,34 +236,50 @@ class PlaybackService : MediaLibraryService() {
             page: Int,
             pageSize: Int,
             params: LibraryParams?,
-        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-            if (parentId == ROOT_ID) {
-                val nodes = ImmutableList.of(
-                    browsableItem(HOME_ID, "Home"),
-                    browsableItem(LIBRARY_ID, "Library History"),
-                )
-                return Futures.immediateFuture(LibraryResult.ofItemList(nodes, params))
-            }
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture {
+            // Android Auto pages through big sections; the slice happens here
+            // so one fetch serves every page from the cache.
+            val pageItems = AutoLibrary.pageSlice(loadAutoChildren(parentId), page, pageSize)
+            LibraryResult.ofItemList(pageItems.map { it.toAutoMediaItem() }, params)
+        }
 
-            val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-            serviceScope.launch {
-                val items = when (parentId) {
-                    HOME_ID -> {
-                        val home = repository.fetchHome().getOrNull()
-                        val tracks = home?.shelves?.flatMap { shelf ->
-                            shelf.tracks + shelf.cards.mapNotNull { it.songTrack }
-                        }.orEmpty().distinctBy { it.id }.take(25)
-                        tracks.map { it.toBrowseMediaItem() }
-                    }
-                    LIBRARY_ID -> {
-                        val lib = repository.fetchLibrary().getOrNull()
-                        lib?.history?.take(25)?.map { it.toBrowseMediaItem() }.orEmpty()
-                    }
-                    else -> emptyList()
-                }
-                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture {
+            val entry = resolveAutoEntry(mediaId)
+            if (entry != null) {
+                LibraryResult.ofItem(entry.toAutoMediaItem(), null)
+            } else {
+                LibraryResult.ofError(SessionError.ERROR_BAD_VALUE, null)
             }
-            return future
+        }
+
+        // Voice ("play <song>") and Assistant search land here: answer the
+        // search, then hand back the matches page by page. The legacy bridge
+        // Android Auto uses plays the first result itself, which is why
+        // AutoLibrary.searchEntries puts the top result first.
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> = libraryFuture {
+            loadAutoSearch(query)
+            LibraryResult.ofVoid(params)
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture {
+            val pageItems = AutoLibrary.pageSlice(loadAutoSearch(query), page, pageSize)
+            LibraryResult.ofItemList(pageItems.map { it.toAutoMediaItem() }, params)
         }
 
         override fun onAddMediaItems(
@@ -258,25 +289,11 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> {
             val future = SettableFuture.create<MutableList<MediaItem>>()
             serviceScope.launch {
-                val resolved = mediaItems.map { item ->
-                    val localUri = item.localConfiguration?.uri
-                    if (localUri != null && localUri != Uri.EMPTY) {
-                        item
-                    } else {
-                        val stream = repository.resolveStream(item.mediaId).getOrNull()
-                        if (stream != null) {
-                            StreamHeaders.put(stream.url, stream.userAgent)
-                            item.buildUpon()
-                                .setUri(stream.url)
-                                .apply {
-                                    if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
-                                }
-                                .build()
-                        } else {
-                            item
-                        }
+                val resolved = runCatching { resolveAutoItems(controller, mediaItems) }
+                    .getOrElse { err ->
+                        Log.w(TAG, "Resolving media items for ${controller.packageName} failed", err)
+                        mediaItems
                     }
-                }.toMutableList()
                 future.set(resolved)
             }
             return future
@@ -313,33 +330,278 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun browsableItem(id: String, title: String): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(id)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .build(),
-            )
-            .build()
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> libraryFuture(
+        block: suspend () -> LibraryResult<T>,
+    ): ListenableFuture<LibraryResult<T>> {
+        val future = SettableFuture.create<LibraryResult<T>>()
+        serviceScope.launch {
+            val result = try {
+                block()
+            } catch (err: Exception) {
+                Log.w(TAG, "Android Auto library request failed", err)
+                // ofError carries no value, so its type parameter is free.
+                LibraryResult.ofError<T>(SessionError.ERROR_IO) as LibraryResult<T>
+            }
+            future.set(result)
+        }
+        return future
+    }
 
-    private fun FfiTrack.toBrowseMediaItem(): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(id)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(artists)
-                    .setAlbumTitle(album)
-                    .setArtworkUri(thumbUrl?.let(Uri::parse))
-                    .setIsBrowsable(false)
-                    .setIsPlayable(true)
-                    .setExtras(Bundle())
-                    .build(),
+    private fun autoTitles(): AutoTitles = AutoTitles(
+        home = getString(R.string.auto_home),
+        explore = getString(R.string.auto_explore),
+        library = getString(R.string.auto_library),
+        playlists = getString(R.string.auto_playlists),
+        albums = getString(R.string.auto_albums),
+        artists = getString(R.string.auto_artists),
+        history = getString(R.string.auto_history),
+    )
+
+    /** Children of one browse node, cached so paging and folder playback do not refetch per page. */
+    private suspend fun loadAutoChildren(parentId: String): List<AutoEntry> {
+        autoCache.cachedChildren(parentId)?.let { return it }
+        val titles = autoTitles()
+        val entries: List<AutoEntry> = when (val target = AutoLibrary.parse(parentId)) {
+            AutoTarget.Root -> AutoLibrary.rootEntries(titles)
+            AutoTarget.Home ->
+                repository.fetchHome().getOrNull()?.let { AutoLibrary.homeEntries(it) }.orEmpty()
+            AutoTarget.Explore ->
+                repository.fetchExplore().getOrNull()?.let { AutoLibrary.exploreEntries(it) }.orEmpty()
+            AutoTarget.Library -> AutoLibrary.libraryEntries(titles)
+            AutoTarget.Playlists ->
+                repository.fetchLibrary().getOrNull()?.let { AutoLibrary.cardEntries(it.playlists) }.orEmpty()
+            AutoTarget.Albums ->
+                repository.fetchLibrary().getOrNull()?.let { AutoLibrary.cardEntries(it.albums) }.orEmpty()
+            AutoTarget.Artists ->
+                repository.fetchLibrary().getOrNull()?.let { AutoLibrary.cardEntries(it.artists) }.orEmpty()
+            AutoTarget.History ->
+                repository.fetchLibrary().getOrNull()?.let { AutoLibrary.trackEntries(it.history) }.orEmpty()
+            is AutoTarget.Collection ->
+                repository.fetchCollection(target.id, target.isAlbum).getOrNull()
+                    ?.let { AutoLibrary.trackEntries(it.tracks) }.orEmpty()
+            is AutoTarget.Artist ->
+                repository.fetchArtist(target.id).getOrNull()
+                    ?.let { AutoLibrary.artistEntries(it) }.orEmpty()
+            is AutoTarget.Mood ->
+                repository.fetchMood(target.params).getOrNull()
+                    ?.let { AutoLibrary.moodEntries(it) }.orEmpty()
+            is AutoTarget.Track -> emptyList()
+        }
+        autoCache.putChildren(parentId, entries)
+        return entries
+    }
+
+    private suspend fun loadAutoSearch(query: String): List<AutoEntry> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        autoCache.cachedSearch(trimmed)?.let { return it }
+        val entries = repository.searchAll(trimmed).getOrNull()
+            ?.let { AutoLibrary.searchEntries(it) }.orEmpty()
+        autoCache.putSearch(trimmed, entries)
+        return entries
+    }
+
+    /** One entry by id for `onGetItem`; falls back to a targeted fetch when the listing cache has never shown it. */
+    private suspend fun resolveAutoEntry(mediaId: String): AutoEntry? {
+        autoCache.entry(mediaId)?.let { return it }
+        val titles = autoTitles()
+        val statics = AutoLibrary.rootEntries(titles) + AutoLibrary.libraryEntries(titles)
+        statics.firstOrNull { it.mediaId == mediaId }?.let { entry ->
+            autoCache.registerEntry(entry)
+            return entry
+        }
+        return when (val target = AutoLibrary.parse(mediaId)) {
+            AutoTarget.Root -> AutoEntry(
+                mediaId = AutoLibrary.ROOT_ID,
+                title = getString(R.string.app_name),
+                type = AutoEntryType.FOLDER_MIXED,
+                browsable = true,
+                playable = false,
+            ).also { autoCache.registerEntry(it) }
+            is AutoTarget.Collection ->
+                repository.fetchCollection(target.id, target.isAlbum).getOrNull()?.let { collection ->
+                    AutoEntry(
+                        mediaId = mediaId,
+                        title = collection.title,
+                        subtitle = collection.subtitle.takeIf { it.isNotBlank() },
+                        artworkUrl = collection.thumbUrl,
+                        type = if (target.isAlbum) AutoEntryType.ALBUM else AutoEntryType.PLAYLIST,
+                        browsable = true,
+                        playable = true,
+                    ).also { autoCache.registerEntry(it) }
+                }
+            is AutoTarget.Artist ->
+                repository.fetchArtist(target.id).getOrNull()?.let { artist ->
+                    AutoEntry(
+                        mediaId = mediaId,
+                        title = artist.name,
+                        artworkUrl = artist.thumbUrl,
+                        type = AutoEntryType.ARTIST,
+                        browsable = true,
+                        playable = true,
+                    ).also { autoCache.registerEntry(it) }
+                }
+            is AutoTarget.Mood ->
+                // A mood's title only exists on the listing that linked here;
+                // without it the folder still expands by its params.
+                AutoEntry(
+                    mediaId = mediaId,
+                    title = "",
+                    type = AutoEntryType.PLAYLIST,
+                    browsable = true,
+                    playable = true,
+                ).also { autoCache.registerEntry(it) }
+            is AutoTarget.Track -> {
+                val entry = autoCache.track(target.id)?.let { AutoLibrary.trackEntry(it) }
+                    ?: AutoLibrary.trackEntry(AutoLibrary.syntheticTrack(id = target.id, title = target.id))
+                entry.also { autoCache.registerEntry(it) }
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Turns whatever a controller asked to play into playable items: items that
+     * already carry a stream URL (the app's own player) pass through, a bare
+     * song id resolves its stream, and a playable folder expands to its songs.
+     * Only the first unresolved song waits on a stream resolution; the rest get
+     * placeholder URIs resolved lazily at load time, so starting a long
+     * playlist in the car does not wait on a resolution per song.
+     *
+     * Playback started by anyone but this app's own controller (Android Auto,
+     * the car media center, the system media controls) is also adopted as the
+     * app's queue, so the phone/car-box/TV queue UI and skip controls follow
+     * what is actually playing.
+     */
+    private suspend fun resolveAutoItems(
+        controller: MediaSession.ControllerInfo,
+        mediaItems: List<MediaItem>,
+    ): MutableList<MediaItem> {
+        val adoptedTracks = mutableListOf<FfiTrack>()
+        val output = mutableListOf<MediaItem>()
+        for (item in mediaItems) {
+            val uri = item.localConfiguration?.uri
+            if (uri != null && uri != Uri.EMPTY && !AutoLibrary.isStreamPlaceholder(uri.toString())) {
+                output += item
+                continue
+            }
+            val target = AutoLibrary.parse(item.mediaId)
+            val tracks: List<FfiTrack> = if (target is AutoTarget.Track) {
+                listOf(autoCache.track(target.id) ?: item.toAutoTrack(target.id))
+            } else {
+                val children = loadAutoChildren(item.mediaId)
+                val byTrackId = children.mapNotNull { entry -> entry.track?.let { it.id to it } }.toMap()
+                AutoLibrary.expansionTrackIds(children)
+                    .mapNotNull { trackId -> byTrackId[trackId] ?: autoCache.track(trackId) }
+            }
+            if (tracks.isEmpty()) {
+                // Unknown or empty folder: hand it back unresolved, as before.
+                output += item
+                continue
+            }
+            adoptedTracks += tracks
+            tracks.forEach { track -> output += track.toAutoMediaItem() }
+        }
+
+        var eagerAssigned = false
+        val resolved = output.map { item ->
+            val existingUri = item.localConfiguration?.uri
+            when {
+                existingUri != null && existingUri != Uri.EMPTY -> item
+                !eagerAssigned -> {
+                    eagerAssigned = true
+                    eagerResolve(item)
+                }
+                else -> item.buildUpon()
+                    .setUri(Uri.parse(AutoLibrary.streamPlaceholderUri(item.mediaId)))
+                    .build()
+            }
+        }.toMutableList()
+
+        if (controller.packageName != packageName && adoptedTracks.isNotEmpty()) {
+            runCatching {
+                PlayerController.get(this@PlaybackService).adoptExternalQueue(adoptedTracks.toList())
+            }.onFailure { err ->
+                Log.w(TAG, "Adopting Android Auto queue into the app failed", err)
+            }
+        }
+        return resolved
+    }
+
+    private suspend fun eagerResolve(item: MediaItem): MediaItem {
+        val stream = repository.resolveStream(item.mediaId).getOrNull()
+        if (stream == null) {
+            return item.buildUpon()
+                .setUri(Uri.parse(AutoLibrary.streamPlaceholderUri(item.mediaId)))
+                .build()
+        }
+        streamResolveCache[item.mediaId] = stream
+        StreamHeaders.put(stream.url, stream.userAgent)
+        return item.buildUpon()
+            .setUri(stream.url)
+            .apply {
+                if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            .build()
+    }
+
+    /**
+     * Blocking stream lookup for placeholder URIs, run on the player thread by
+     * the media source factory when a song's turn comes. Resolution already
+     * happens off the main thread for the eager path; this is the same network
+     * wait, deferred. Cached, since the same song may be reached again.
+     */
+    private fun resolveStreamBlocking(videoId: String): FfiResolvedStream? {
+        streamResolveCache[videoId]?.let { return it }
+        val resolved = runBlocking { repository.resolveStream(videoId).getOrNull() } ?: return null
+        if (streamResolveCache.size > 128) streamResolveCache.clear()
+        streamResolveCache[videoId] = resolved
+        return resolved
+    }
+
+    private fun MediaItem.toAutoTrack(videoId: String): FfiTrack {
+        val metadata = mediaMetadata
+        return AutoLibrary.syntheticTrack(
+            id = videoId,
+            title = metadata.title?.toString()?.takeIf { it.isNotBlank() } ?: videoId,
+            artists = metadata.artist?.toString().orEmpty(),
+            album = metadata.albumTitle?.toString(),
+            thumbUrl = metadata.artworkUri?.toString(),
+        )
+    }
+
+    private fun FfiTrack.toAutoMediaItem(): MediaItem = AutoLibrary.trackEntry(this).toAutoMediaItem()
+
+    private fun AutoEntry.toAutoMediaItem(): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(subtitle?.takeIf { it.isNotBlank() })
+            .setAlbumTitle(track?.album)
+            .setArtworkUri(
+                artworkUrl?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { Uri.parse(it) }.getOrNull() },
+            )
+            .setIsBrowsable(browsable)
+            .setIsPlayable(playable)
+            .setMediaType(
+                when (type) {
+                    AutoEntryType.MUSIC -> MediaMetadata.MEDIA_TYPE_MUSIC
+                    AutoEntryType.PLAYLIST -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+                    AutoEntryType.ALBUM -> MediaMetadata.MEDIA_TYPE_ALBUM
+                    AutoEntryType.ARTIST -> MediaMetadata.MEDIA_TYPE_ARTIST
+                    AutoEntryType.FOLDER_MIXED -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+                    AutoEntryType.FOLDER_PLAYLISTS -> MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+                    AutoEntryType.FOLDER_ALBUMS -> MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
+                    AutoEntryType.FOLDER_ARTISTS -> MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS
+                },
             )
             .build()
+        return MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setMediaMetadata(metadata)
+            .build()
+    }
 
     private inner class QueueAwareForwardingPlayer(
         delegate: ExoPlayer,
@@ -406,6 +668,7 @@ class PlaybackService : MediaLibraryService() {
 
     private class MergingAwareMediaSourceFactory(
         private val delegate: DefaultMediaSourceFactory,
+        private val placeholderResolver: (String) -> FfiResolvedStream?,
     ) : MediaSource.Factory {
         override fun setCmcdConfigurationFactory(cmcdConfigurationFactory: CmcdConfiguration.Factory): MediaSource.Factory {
             delegate.setCmcdConfigurationFactory(cmcdConfigurationFactory)
@@ -435,8 +698,29 @@ class PlaybackService : MediaLibraryService() {
         override fun getSupportedTypes(): IntArray = delegate.supportedTypes
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-            val mergeAudioUrl = mediaItem.mediaMetadata.extras?.getString(EXTRA_MERGE_AUDIO_URL)
-            val primary = delegate.createMediaSource(mediaItem)
+            var item = mediaItem
+            val uri = item.localConfiguration?.uri
+            val placeholderId = uri?.toString()?.let { AutoLibrary.streamPlaceholderId(it) }
+            if (placeholderId != null) {
+                // Songs past the first in a queue Android Auto started carry a
+                // placeholder URI (see resolveAutoItems). Resolve the real
+                // stream now that this song's turn has come; blocking briefly
+                // here is the same wait the eager path does up front.
+                val stream = placeholderResolver(placeholderId)
+                if (stream != null) {
+                    StreamHeaders.put(stream.url, stream.userAgent)
+                    item = item.buildUpon()
+                        .setUri(stream.url)
+                        .apply {
+                            if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+                        }
+                        .build()
+                }
+                // Unresolved: fall through with the placeholder URI, which
+                // fails as a load error for this one song instead of stalling.
+            }
+            val mergeAudioUrl = item.mediaMetadata.extras?.getString(EXTRA_MERGE_AUDIO_URL)
+            val primary = delegate.createMediaSource(item)
             if (mergeAudioUrl.isNullOrBlank()) {
                 return primary
             }
@@ -467,9 +751,6 @@ class PlaybackService : MediaLibraryService() {
         var isTrackTransitionInProgress: Boolean = false
 
         private const val TAG = "PlaybackService"
-        private const val ROOT_ID = "ytmrs_root"
-        private const val HOME_ID = "ytmrs_home"
-        private const val LIBRARY_ID = "ytmrs_library"
     }
 }
 

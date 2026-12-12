@@ -59,6 +59,7 @@ import com.ytmrs.android.ui.components.LocalSearchBarBounds
 import com.ytmrs.android.ui.components.SearchBarBoundsHolder
 import com.ytmrs.android.ui.components.YtmFullscreenVideoOverlay
 import com.ytmrs.android.ui.components.YtmRecognizeSongDialog
+import com.ytmrs.android.ui.components.YtmVoiceSearchLanguageDialog
 import com.ytmrs.android.ui.phone.PhoneApp
 import com.ytmrs.android.ui.rememberDeviceDisplayProfile
 import com.ytmrs.android.ui.theme.KawarpBackdrop
@@ -117,16 +118,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchVoiceSearch() {
+    /** Tapping the mic asks for the spoken language first; the pick is saved and then launches. */
+    private fun requestVoiceSearch() = viewModel.showVoiceLanguagePicker()
+
+    private fun launchVoiceSearch(languageTag: String?) {
         try {
             val intent = voiceSearchIntent(
                 prompt = getString(R.string.voice_search_prompt),
-                languageTag = viewModel.ui.value.voiceSearchLanguage,
+                languageTag = languageTag,
             )
             voiceLauncher.launch(intent)
         } catch (_: ActivityNotFoundException) {
             viewModel.showToast(getString(R.string.voice_search_unavailable))
         }
+    }
+
+    private fun onVoiceLanguageSelected(languageTag: String?) {
+        viewModel.dismissVoiceLanguagePicker()
+        viewModel.setVoiceSearchLanguage(languageTag)
+        launchVoiceSearch(languageTag)
     }
 
     private fun requestRecognizeSong() {
@@ -153,7 +163,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceAvailable = isVoiceSearchAvailable(this)
-        val onRequestVoiceSearch: () -> Unit = ::launchVoiceSearch
+        val onRequestVoiceSearch: () -> Unit = ::requestVoiceSearch
         val onRequestRecognizeSong: () -> Unit = ::requestRecognizeSong
         // A rotation re-creates the activity with the same intent; the search already ran.
         if (savedInstanceState == null) {
@@ -187,7 +197,7 @@ class MainActivity : ComponentActivity() {
             }
 
             BackHandler(
-                enabled = ui.videoFullscreen || ui.nowPlayingOpen || ui.canGoBack || ui.actionTrack != null,
+                enabled = ui.videoFullscreen || ui.nowPlayingOpen || ui.canGoBack || ui.voiceLanguagePickerOpen || ui.actionTrack != null,
             ) {
                 viewModel.popBack()
             }
@@ -273,6 +283,15 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    if (ui.voiceLanguagePickerOpen) {
+                        YtmVoiceSearchLanguageDialog(
+                            accent = accent,
+                            selectedLanguageTag = ui.voiceSearchLanguage,
+                            onDismiss = viewModel::dismissVoiceLanguagePicker,
+                            onSelect = ::onVoiceLanguageSelected,
+                        )
+                    }
+
                     if (ui.recognize !is RecognizeState.Hidden) {
                         YtmRecognizeSongDialog(
                             state = ui.recognize,
@@ -340,7 +359,7 @@ class MainActivity : ComponentActivity() {
         when (event.keyCode) {
             KeyEvent.KEYCODE_SEARCH -> {
                 if (isDown) {
-                    if (voiceAvailable) launchVoiceSearch() else viewModel.navigateTop(AppRoute.Search)
+                    if (voiceAvailable) requestVoiceSearch() else viewModel.navigateTop(AppRoute.Search)
                 }
                 return true
             }

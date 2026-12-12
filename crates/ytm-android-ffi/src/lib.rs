@@ -54,6 +54,34 @@ impl From<ytm_core::CoreInfo> for AndroidCoreInfo {
     }
 }
 
+/// Settings › Song info, as the codes YouTube was actually asked with.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiContentLocale {
+    pub hl: String,
+    pub gl: String,
+}
+
+impl From<ytm_core::locale::Locale> for FfiContentLocale {
+    fn from(locale: ytm_core::locale::Locale) -> Self {
+        Self {
+            hl: locale.hl.to_owned(),
+            gl: locale.gl.to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiContentLanguage {
+    pub code: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiContentCountry {
+    pub code: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum FfiTargetKind {
     Song,
@@ -426,6 +454,54 @@ pub fn core_ping() -> String {
         }
         None => "pong (core not initialized)".to_owned(),
     }
+}
+
+/// Settings › Song info: pick the language and country by hand. Codes YouTube
+/// doesn't list fall back as on desktop; what was applied is returned, so the
+/// caller saves and shows the codes actually in use.
+#[uniffi::export]
+pub fn set_content_locale(hl: Option<String>, gl: Option<String>) -> Result<FfiContentLocale, AndroidCoreError> {
+    let c = core()?;
+    c.set_locale(ytm_core::locale::Locale::from_codes(hl.as_deref(), gl.as_deref()));
+    Ok(c.locale().into())
+}
+
+/// Settings › Song info, automatic: the device's language tag and region (its
+/// system locale settings, no location permission) instead of always en/US.
+#[uniffi::export]
+pub fn set_device_content_locale(language_tag: String, country: String) -> Result<FfiContentLocale, AndroidCoreError> {
+    let c = core()?;
+    c.set_locale(ytm_core::locale::Locale::from_device(Some(&language_tag), Some(&country)));
+    Ok(c.locale().into())
+}
+
+#[uniffi::export]
+pub fn get_content_locale() -> Result<FfiContentLocale, AndroidCoreError> {
+    Ok(core()?.locale().into())
+}
+
+/// The languages the Song info picker offers, in desktop's order.
+#[uniffi::export]
+pub fn content_languages() -> Vec<FfiContentLanguage> {
+    ytm_core::locale::LANGUAGES
+        .iter()
+        .map(|l| FfiContentLanguage {
+            code: l.0.to_owned(),
+            label: ytm_core::locale::language_label(l),
+        })
+        .collect()
+}
+
+/// The countries the Song info picker offers, in desktop's order.
+#[uniffi::export]
+pub fn content_countries() -> Vec<FfiContentCountry> {
+    ytm_core::locale::COUNTRIES
+        .iter()
+        .map(|c| FfiContentCountry {
+            code: c.0.to_owned(),
+            label: c.1.to_owned(),
+        })
+        .collect()
 }
 
 #[uniffi::export]

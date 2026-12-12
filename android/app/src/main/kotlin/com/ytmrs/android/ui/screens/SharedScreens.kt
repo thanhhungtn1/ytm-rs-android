@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,21 +25,27 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -84,9 +91,84 @@ import uniffi.ytm_android_ffi.FfiTrack
 
 /**
  * Shared page bodies for Phone & Car Box shells (TV uses focused `TvApp` shelves/rows).
+ *
+ * Pull-to-refresh wraps every page but Settings (nothing to reload there) and a
+ * search with no results yet (nothing to search again). The indicator only spins
+ * while existing content is being reloaded; first loads keep their centered
+ * spinner and errors keep their retry button.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SharedRouteContent(
+    vm: MainViewModel,
+    ui: UiState,
+    playback: PlaybackState,
+    accent: Color,
+    cardWidth: Dp,
+    bottomPadding: Dp,
+    showInlineSearchBar: Boolean,
+    isCarBox: Boolean,
+    onRequestSignIn: () -> Unit,
+    modifier: Modifier = Modifier,
+    onRequestVoiceSearch: (() -> Unit)? = null,
+    onRequestRecognizeSong: (() -> Unit)? = null,
+) {
+    val pullEnabled = ui.currentRoute != AppRoute.Settings &&
+        (ui.currentRoute != AppRoute.Search ||
+            (ui.searchQuery.isNotBlank() && ui.searchResults != null))
+    if (!pullEnabled) {
+        SharedRouteContentBody(
+            vm = vm,
+            ui = ui,
+            playback = playback,
+            accent = accent,
+            cardWidth = cardWidth,
+            bottomPadding = bottomPadding,
+            showInlineSearchBar = showInlineSearchBar,
+            isCarBox = isCarBox,
+            onRequestSignIn = onRequestSignIn,
+            modifier = modifier,
+            onRequestVoiceSearch = onRequestVoiceSearch,
+            onRequestRecognizeSong = onRequestRecognizeSong,
+        )
+        return
+    }
+    PullToRefreshBox(
+        isRefreshing = ui.isRefreshingCurrent(),
+        onRefresh = vm::refreshCurrent,
+        modifier = modifier,
+    ) {
+        SharedRouteContentBody(
+            vm = vm,
+            ui = ui,
+            playback = playback,
+            accent = accent,
+            cardWidth = cardWidth,
+            bottomPadding = bottomPadding,
+            showInlineSearchBar = showInlineSearchBar,
+            isCarBox = isCarBox,
+            onRequestSignIn = onRequestSignIn,
+            modifier = Modifier.fillMaxSize(),
+            onRequestVoiceSearch = onRequestVoiceSearch,
+            onRequestRecognizeSong = onRequestRecognizeSong,
+        )
+    }
+}
+
+/** Whether the page on screen is reloading over content already shown. */
+private fun UiState.isRefreshingCurrent(): Boolean = when (currentRoute) {
+    AppRoute.Home -> homeLoading && homeFeed != null
+    AppRoute.Explore -> exploreLoading && exploreFeed != null
+    is AppRoute.Mood -> moodLoading && moodShelves.isNotEmpty()
+    AppRoute.Search -> searchLoading && searchResults != null
+    AppRoute.Library -> libraryLoading && library != null
+    is AppRoute.Collection -> collectionLoading && collection != null
+    is AppRoute.Artist -> artistLoading && artist != null
+    AppRoute.Settings -> false
+}
+
+@Composable
+private fun SharedRouteContentBody(
     vm: MainViewModel,
     ui: UiState,
     playback: PlaybackState,
@@ -405,7 +487,9 @@ private fun MoodScreenBody(
     onMoreTrack: (FfiTrack) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (loading) {
+    // On a pull-to-refresh the shelves stay up under the indicator; the centered
+    // spinner is only for a mood with nothing shown yet.
+    if (loading && shelves.isEmpty()) {
         YtmLoadingCenter(accent, modifier)
         return
     }
@@ -576,7 +660,9 @@ private fun SearchScreenBody(
             }
         }
 
-        if (ui.searchLoading) {
+        // Only for a search with no results yet; a refresh keeps its results up
+        // under the pull-to-refresh indicator instead of pushing them down.
+        if (ui.searchLoading && ui.searchResults == null) {
             item {
                 Box(
                     modifier = Modifier
@@ -1138,6 +1224,45 @@ private fun SettingsScreenBody(
 
         item {
             SettingsCard {
+                Text(text = stringResource(R.string.song_info_title), style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(8.dp))
+                val languageLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.contentLanguage }?.label
+                    ?: ui.contentLanguage
+                val countryLabel = ui.contentCountryOptions.firstOrNull { it.code == ui.contentCountry }?.label
+                    ?: ui.contentCountry
+                val autoText = stringResource(R.string.song_info_auto)
+                val autoLanguageLabel = if (ui.contentLocaleAuto) "$autoText — $languageLabel" else autoText
+                val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText — $countryLabel" else autoText
+                SongInfoPickerRow(
+                    title = stringResource(R.string.song_info_language_title),
+                    subtitle = stringResource(R.string.song_info_language_desc),
+                    currentLabel = languageLabel,
+                    options = listOf(null to autoLanguageLabel) +
+                        ui.contentLanguageOptions.map { it.code to it.label },
+                    selectedCode = if (ui.contentLocaleAuto) null else ui.contentLanguage,
+                    accent = accent,
+                    onSelect = { code ->
+                        if (code == null) vm.useAutoContentLocale() else vm.setContentLanguage(code)
+                    },
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                SongInfoPickerRow(
+                    title = stringResource(R.string.song_info_country_title),
+                    subtitle = stringResource(R.string.song_info_country_desc),
+                    currentLabel = countryLabel,
+                    options = listOf(null to autoCountryLabel) +
+                        ui.contentCountryOptions.map { it.code to it.label },
+                    selectedCode = if (ui.contentLocaleAuto) null else ui.contentCountry,
+                    accent = accent,
+                    onSelect = { code ->
+                        if (code == null) vm.useAutoContentLocale() else vm.setContentCountry(code)
+                    },
+                )
+            }
+        }
+
+        item {
+            SettingsCard {
                 Text(text = "Appearance & Performance", style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
@@ -1302,5 +1427,92 @@ private fun SettingsToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedThumbColor = YtmTokens.Text, checkedTrackColor = accent),
         )
+    }
+}
+
+/** A Song info row: tapping it opens the full list (a null code is the automatic device choice). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SongInfoPickerRow(
+    title: String,
+    subtitle: String,
+    currentLabel: String,
+    options: List<Pair<String?, String>>,
+    selectedCode: String?,
+    accent: Color,
+    onSelect: (String?) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showPicker = true }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(text = subtitle, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = currentLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = accent,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.KeyboardArrowDown,
+            contentDescription = null,
+            tint = YtmTokens.TextDim,
+        )
+    }
+
+    if (showPicker) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showPicker = false },
+            sheetState = sheetState,
+            containerColor = Color(0xFF1A1622),
+            contentColor = YtmTokens.Text,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            val selectedIndex = options.indexOfFirst { it.first == selectedCode }.coerceAtLeast(0)
+            val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .padding(bottom = 16.dp),
+            ) {
+                items(options, key = { it.first ?: "auto" }) { (code, label) ->
+                    val selected = code == selectedCode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelect(code)
+                                showPicker = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) accent else YtmTokens.Text,
+                        )
+                        if (selected) {
+                            Icon(imageVector = Icons.Rounded.Check, contentDescription = null, tint = accent)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

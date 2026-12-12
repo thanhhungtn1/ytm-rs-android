@@ -141,6 +141,11 @@ class PlayerController private constructor(
     private var currentHlsHeights: Set<Int> = emptySet()
     private var lastPreviousPressAtMs: Long = 0L
     private var uiObservingPosition: Boolean = false
+    // True while the timeline was set by an outside controller (Android Auto):
+    // natural track transitions then belong to that queue, not to the prequeue
+    // mechanism below, which expects to own a two-item timeline.
+    @Volatile
+    private var externallyDriven: Boolean = false
     private var queuedNextIndex: Int? = null
     private var queuedNextSourceMode: MediaSourceMode = MediaSourceMode.Song
     private var queuedNextVideoStream: FfiResolvedVideoStream? = null
@@ -189,6 +194,11 @@ class PlayerController private constructor(
                 return
             }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+
+            if (externallyDriven && queuedNextIndex == null) {
+                advanceExternalQueue(mediaItem)
+                return
+            }
 
             val nextIdx = queuedNextIndex ?: return
             queuedNextIndex = null
@@ -467,6 +477,93 @@ class PlayerController private constructor(
             )
         }
         startTrackAt(index)
+    }
+
+    /**
+     * Playback started from outside the app (Android Auto browsing or voice):
+     * the session player already holds these items, so this only adopts them as
+     * the app's queue. Without it the in-app queue, lyrics and the skip
+     * next/previous bridge would keep following whatever the app last played
+     * itself. The player itself is left alone — scheduling a prequeue here
+     * would trim the very timeline the car is playing from.
+     */
+    fun adoptExternalQueue(tracks: List<FfiTrack>, startIndex: Int = 0) {
+        if (tracks.isEmpty()) return
+        scope.launch {
+            val index = startIndex.coerceIn(0, tracks.lastIndex)
+            val track = tracks[index]
+            val generation = ++playGeneration
+            playJob?.cancel()
+            switchJob?.cancel()
+            radioJob?.cancel()
+            prefetchJob?.cancel()
+            artLyricsJob?.cancel()
+            queuedNextIndex = null
+            queuedNextVideoStream = null
+            externallyDriven = true
+            lastPreviousPressAtMs = 0L
+            currentVideoIsHls = false
+            currentHlsHeights = emptySet()
+            _state.update {
+                it.copy(
+                    queue = tracks,
+                    currentIndex = index,
+                    durationMs = (track.durationSecs ?: 0u).toLong() * 1000L,
+                    sourceMode = MediaSourceMode.Song,
+                    videoCounterpart = null,
+                    songCounterpart = null,
+                    videoLookupDone = false,
+                    videoSwitching = false,
+                    videoAspectRatio = 16f / 9f,
+                    currentVideoHeight = 0,
+                    availableVideoHeights = emptyList(),
+                    activeMediaId = track.id,
+                    lyrics = null,
+                    lyricsLoading = true,
+                    error = null,
+                )
+            }
+            _positionMs.value = 0L
+            launchArtAndLyrics(generation, track)
+        }
+    }
+
+    /**
+     * A song ended on its own inside a queue an outside controller owns
+     * (Android Auto playing a playlist): follow the player to the song that is
+     * actually playing instead of waiting for the prequeue, which never ran.
+     * A queue holding the same song twice resolves to its first copy; the
+     * prequeued path does not have that ambiguity, this one is only a fallback.
+     */
+    private fun advanceExternalQueue(mediaItem: MediaItem?) {
+        val mediaId = mediaItem?.mediaId ?: return
+        val queue = _state.value.queue
+        val index = queue.indexOfFirst { it.id == mediaId }
+        if (index < 0 || index == _state.value.currentIndex) return
+        val track = queue[index]
+        val generation = ++playGeneration
+        playJob?.cancel()
+        switchJob?.cancel()
+        radioJob?.cancel()
+        artLyricsJob?.cancel()
+        lastPreviousPressAtMs = 0L
+        _state.update {
+            it.copy(
+                currentIndex = index,
+                durationMs = (track.durationSecs ?: 0u).toLong() * 1000L,
+                sourceMode = MediaSourceMode.Song,
+                videoCounterpart = null,
+                songCounterpart = null,
+                videoLookupDone = false,
+                videoSwitching = false,
+                activeMediaId = track.id,
+                lyrics = null,
+                lyricsLoading = true,
+                error = null,
+            )
+        }
+        _positionMs.value = 0L
+        launchArtAndLyrics(generation, track)
     }
 
     fun playNext(track: FfiTrack) {
@@ -835,6 +932,9 @@ class PlayerController private constructor(
         artLyricsJob?.cancel()
         queuedNextIndex = null
         queuedNextVideoStream = null
+        // The app is driving the timeline again; natural transitions belong to
+        // the prequeue mechanism from here on.
+        externallyDriven = false
         lastPreviousPressAtMs = 0L
 
         val initialMode = decideInitialSourceMode(track.hasVideo, _state.value.preferredSourceMode)

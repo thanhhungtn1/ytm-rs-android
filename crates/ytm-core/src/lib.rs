@@ -614,6 +614,15 @@ impl CoreEngine {
         *self.premium.write().unwrap() = None;
     }
 
+    /// Settings › Song info: the language and country titles and names come in.
+    pub fn set_locale(&self, locale: locale::Locale) {
+        self.api.set_locale(locale);
+    }
+
+    pub fn locale(&self) -> locale::Locale {
+        self.api.locale()
+    }
+
     pub async fn account_info(&self) -> anyhow::Result<AccountInfo> {
         if !self.signed_in() {
             return Ok(AccountInfo {

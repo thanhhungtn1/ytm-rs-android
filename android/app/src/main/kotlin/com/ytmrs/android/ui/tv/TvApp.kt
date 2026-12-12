@@ -44,6 +44,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.shape.CircleShape
@@ -2422,7 +2424,12 @@ private fun TvSettingsBody(
     accent: Color,
     onRequestSignIn: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    // Scrollable so the rows below the fold (voice search, Song info) can take
+    // D-pad focus and scroll into view instead of hiding behind the mini-player.
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
         Text("Account", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
         if (ui.account.signedIn) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -2493,6 +2500,76 @@ private fun TvSettingsBody(
                     selected = ui.voiceSearchLanguage == option.tag,
                 ) {
                     vm.setVoiceSearchLanguage(option.tag)
+                }
+            }
+        }
+
+        Text(stringResource(R.string.song_info_title), style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+
+        val languageLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.contentLanguage }?.label
+            ?: ui.contentLanguage
+        val countryLabel = ui.contentCountryOptions.firstOrNull { it.code == ui.contentCountry }?.label
+            ?: ui.contentCountry
+        val autoText = stringResource(R.string.song_info_auto)
+        val autoLanguageLabel = if (ui.contentLocaleAuto) "$autoText — $languageLabel" else autoText
+        val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText — $countryLabel" else autoText
+        val songLanguageOptions = listOf(null to autoLanguageLabel) +
+            ui.contentLanguageOptions.map { it.code to it.label }
+        val songCountryOptions = listOf(null to autoCountryLabel) +
+            ui.contentCountryOptions.map { it.code to it.label }
+        val selectedLanguageCode = if (ui.contentLocaleAuto) null else ui.contentLanguage
+        val selectedCountryCode = if (ui.contentLocaleAuto) null else ui.contentCountry
+
+        Text(
+            text = stringResource(R.string.song_info_language_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = YtmTokens.Text,
+        )
+        LazyRow(
+            state = rememberLazyListState(
+                initialFirstVisibleItemIndex = songLanguageOptions.indexOfFirst { it.first == selectedLanguageCode }.coerceAtLeast(0),
+            ),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(
+                items = songLanguageOptions,
+                key = { "song-language-${it.first ?: "auto"}" },
+                contentType = { "pill" },
+            ) { (code, label) ->
+                TvActionPill(
+                    label = label,
+                    icon = null,
+                    accent = accent,
+                    selected = code == selectedLanguageCode,
+                ) {
+                    if (code == null) vm.useAutoContentLocale() else vm.setContentLanguage(code)
+                }
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.song_info_country_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = YtmTokens.Text,
+        )
+        LazyRow(
+            state = rememberLazyListState(
+                initialFirstVisibleItemIndex = songCountryOptions.indexOfFirst { it.first == selectedCountryCode }.coerceAtLeast(0),
+            ),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(
+                items = songCountryOptions,
+                key = { "song-country-${it.first ?: "auto"}" },
+                contentType = { "pill" },
+            ) { (code, label) ->
+                TvActionPill(
+                    label = label,
+                    icon = null,
+                    accent = accent,
+                    selected = code == selectedCountryCode,
+                ) {
+                    if (code == null) vm.useAutoContentLocale() else vm.setContentCountry(code)
                 }
             }
         }

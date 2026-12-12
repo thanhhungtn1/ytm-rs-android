@@ -6,6 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.ytm_android_ffi.AndroidCoreInfo
 import uniffi.ytm_android_ffi.FfiAccountInfo
+import uniffi.ytm_android_ffi.FfiContentCountry
+import uniffi.ytm_android_ffi.FfiContentLanguage
+import uniffi.ytm_android_ffi.FfiContentLocale
 import uniffi.ytm_android_ffi.FfiArtResult
 import uniffi.ytm_android_ffi.FfiArtistPage
 import uniffi.ytm_android_ffi.FfiChip
@@ -24,6 +27,8 @@ import uniffi.ytm_android_ffi.FfiSearchSuggestions
 import uniffi.ytm_android_ffi.FfiShelf
 import uniffi.ytm_android_ffi.FfiSongRating
 import uniffi.ytm_android_ffi.FfiTrack
+import uniffi.ytm_android_ffi.contentCountries
+import uniffi.ytm_android_ffi.contentLanguages
 import uniffi.ytm_android_ffi.corePing
 import uniffi.ytm_android_ffi.exportPlaylist
 import uniffi.ytm_android_ffi.fetchArtist
@@ -57,6 +62,27 @@ class YtmRepository private constructor(context: Context) {
         context.cacheDir.absolutePath,
     )
 
+    val deviceLocale: DeviceContentLocale = deviceContentLocale(context.applicationContext)
+    val contentLanguageOptions: List<FfiContentLanguage> = contentLanguages()
+    val contentCountryOptions: List<FfiContentCountry> = contentCountries()
+
+    // Settings › Song info: a saved hand pick wins; otherwise the device's own
+    // language/region (re-read next launch, never saved) instead of desktop's
+    // en/US default.
+    val contentLocaleAuto: Boolean
+    val initialContentLocale: FfiContentLocale
+
+    init {
+        val savedLanguage = sessionStore.getContentLanguage()
+        val savedCountry = sessionStore.getContentCountry()
+        contentLocaleAuto = initialContentLocaleIsAuto(savedLanguage, savedCountry)
+        initialContentLocale = if (contentLocaleAuto) {
+            uniffi.ytm_android_ffi.setDeviceContentLocale(deviceLocale.languageTag, deviceLocale.country)
+        } else {
+            uniffi.ytm_android_ffi.setContentLocale(savedLanguage, savedCountry)
+        }
+    }
+
     suspend fun ensureSessionRestored(): FfiAccountInfo? = withContext(Dispatchers.IO) {
         val current = runCatching { getAccountInfo() }.getOrNull()
         if (current?.signedIn == true) return@withContext current
@@ -65,6 +91,23 @@ class YtmRepository private constructor(context: Context) {
     }
 
     suspend fun ping(): String = withContext(Dispatchers.IO) { corePing() }
+
+    /** A hand-picked Song info. Saves the codes the core applied (its fallbacks included). */
+    suspend fun setContentLocale(languageCode: String, countryCode: String): Result<FfiContentLocale> =
+        ioRun {
+            val applied = uniffi.ytm_android_ffi.setContentLocale(languageCode, countryCode)
+            sessionStore.setContentLanguage(applied.hl)
+            sessionStore.setContentCountry(applied.gl)
+            applied
+        }
+
+    /** Song info automatic again: forget the hand pick, ask the device's locale. */
+    suspend fun useAutoContentLocale(): Result<FfiContentLocale> =
+        ioRun {
+            sessionStore.setContentLanguage(null)
+            sessionStore.setContentCountry(null)
+            uniffi.ytm_android_ffi.setDeviceContentLocale(deviceLocale.languageTag, deviceLocale.country)
+        }
 
     suspend fun fetchHome(moodParams: String? = null): Result<FfiHomeFeed> =
         ioRun { uniffi.ytm_android_ffi.fetchHome(moodParams) }

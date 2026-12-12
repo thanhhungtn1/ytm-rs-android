@@ -18,14 +18,45 @@ data class VoiceIntentConfig(
 )
 
 val VOICE_LANGUAGE_PRESETS: List<VoiceLanguageOption> = listOf(
-    VoiceLanguageOption("vi-VN", "Tiếng Việt"),
     VoiceLanguageOption("en-US", "English"),
+    VoiceLanguageOption("vi-VN", "Tiếng Việt"),
     VoiceLanguageOption("ja-JP", "日本語"),
     VoiceLanguageOption("ko-KR", "한국어"),
     VoiceLanguageOption("zh-CN", "中文"),
     VoiceLanguageOption("es-ES", "Español"),
     VoiceLanguageOption("fr-FR", "Français"),
 )
+
+/**
+ * Languages offered when the mic is tapped, in the order they are shown:
+ * English and Vietnamese come first because they are the languages most
+ * voice searches are spoken in, then Auto (the recognizer detects, on
+ * Android 14+), then the rest of the presets.
+ */
+fun voiceLanguagePickerOptions(autoLabel: String): List<VoiceLanguageOption> {
+    val english = VOICE_LANGUAGE_PRESETS.first { it.tag == "en-US" }
+    val vietnamese = VOICE_LANGUAGE_PRESETS.first { it.tag == "vi-VN" }
+    val rest = VOICE_LANGUAGE_PRESETS.filterNot { it.tag == "en-US" || it.tag == "vi-VN" }
+    return listOf(
+        english,
+        vietnamese,
+        VoiceLanguageOption(null, autoLabel),
+    ) + rest
+}
+
+/**
+ * Which picker row a saved [selectedLanguageTag] starts on: its own row when
+ * it is offered (Auto when nothing was saved), otherwise the first row, so
+ * initial focus never lands nowhere on TV.
+ */
+fun initialVoiceLanguagePickerIndex(
+    options: List<VoiceLanguageOption>,
+    selectedLanguageTag: String?,
+): Int {
+    val normalized = selectedLanguageTag?.trim()?.takeIf { it.isNotEmpty() }
+    val index = options.indexOfFirst { it.tag == normalized }
+    return if (index >= 0) index else 0
+}
 
 /**
  * Decides how [voiceSearchIntent] configures language handling:

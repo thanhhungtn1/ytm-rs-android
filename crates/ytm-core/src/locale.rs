@@ -25,6 +25,51 @@ impl Locale {
             gl: gl.and_then(country).map_or(ENGLISH.gl, |c| c.0),
         }
     }
+
+    /// From a device's language tag and region (Android's default locale), for the
+    /// first run before anything is picked by hand: the variant YouTube lists for
+    /// that tag (`en-GB`, `fr-CA`, `es-419`), else its base language (`vi-VN` asks
+    /// in `vi`), else English. The region is one YouTube lists, else the tag's,
+    /// else the US. Each side falls back on its own, so an unsupported language
+    /// still gets its country and the other way round.
+    pub fn from_device(language_tag: Option<&str>, country_code: Option<&str>) -> Self {
+        let mut parts = language_tag.unwrap_or_default().split(['-', '_']).filter(|p| !p.is_empty());
+        let lang = parts.next().unwrap_or_default().to_ascii_lowercase();
+        let (mut region, mut script) = (String::new(), String::new());
+        for part in parts {
+            if part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+                script = part.to_ascii_lowercase();
+            } else if region.is_empty() {
+                region = part.to_ascii_uppercase();
+            }
+        }
+        // Legacy ISO codes Java/Android still reports for Hebrew and Indonesian.
+        let alias = match lang.as_str() {
+            "he" => "iw",
+            "in" => "id",
+            other => other,
+        };
+        let listed = |code: &str| language(code).map(|l| l.0);
+        let script_label = script.chars().next().map_or_else(String::new, |c| {
+            c.to_ascii_uppercase().to_string() + &script[1..]
+        });
+        let hl = (!region.is_empty())
+            .then(|| listed(&format!("{alias}-{region}")))
+            .flatten()
+            .or_else(|| (!script.is_empty()).then(|| listed(&format!("{alias}-{script_label}"))).flatten())
+            .or_else(|| match (alias, script.as_str()) {
+                ("zh", "hans") => listed("zh-CN"),
+                ("zh", "hant") => listed("zh-TW"),
+                _ => None,
+            })
+            .or_else(|| listed(alias))
+            .unwrap_or(ENGLISH.hl);
+        let gl = country_code
+            .and_then(country)
+            .or_else(|| country(&region))
+            .map_or(ENGLISH.gl, |c| c.0);
+        Self { hl, gl }
+    }
 }
 
 /// How a language is listed: its localized name, then its own when that differs.
@@ -250,6 +295,42 @@ mod tests {
         assert_eq!(Locale::from_codes(Some("ja"), Some("JP")), Locale { hl: "ja", gl: "JP" });
         assert_eq!(Locale::from_codes(Some("klingon"), None), ENGLISH);
         assert_eq!(Locale::from_codes(None, Some("XX")), ENGLISH);
+    }
+
+    #[test]
+    fn device_locale_takes_the_listed_variant_then_the_base_language() {
+        let device = |tag: &str, gl: &str| Locale::from_device(Some(tag), Some(gl));
+        assert_eq!(device("vi-VN", "VN"), Locale { hl: "vi", gl: "VN" });
+        assert_eq!(device("en-GB", "GB"), Locale { hl: "en-GB", gl: "GB" });
+        assert_eq!(device("en-US", "US"), ENGLISH);
+        assert_eq!(device("fr-CA", "CA"), Locale { hl: "fr-CA", gl: "CA" });
+        assert_eq!(device("pt-BR", "BR"), Locale { hl: "pt", gl: "BR" });
+        assert_eq!(device("ja-JP", "JP"), Locale { hl: "ja", gl: "JP" });
+        // Latin American Spanish carries no region of its own.
+        assert_eq!(Locale::from_device(Some("es-419"), None), Locale { hl: "es-419", gl: "US" });
+        assert_eq!(device("sr-Latn-RS", "RS"), Locale { hl: "sr-Latn", gl: "RS" });
+    }
+
+    #[test]
+    fn device_locale_reads_scripts_and_legacy_language_codes() {
+        let device = |tag: &str, gl: &str| Locale::from_device(Some(tag), Some(gl));
+        // China isn't a country YouTube lists, so its region falls back to the US.
+        assert_eq!(device("zh-Hans-CN", "CN"), Locale { hl: "zh-CN", gl: "US" });
+        assert_eq!(device("zh-Hant-TW", "TW"), Locale { hl: "zh-TW", gl: "TW" });
+        assert_eq!(device("zh-HK", "HK"), Locale { hl: "zh-HK", gl: "HK" });
+        assert_eq!(device("he-IL", "IL"), Locale { hl: "iw", gl: "IL" });
+        assert_eq!(device("in-ID", "ID"), Locale { hl: "id", gl: "ID" });
+    }
+
+    #[test]
+    fn device_locale_falls_back_per_side_to_english_and_the_us() {
+        // The tag's own region rescues a country code YouTube doesn't list.
+        assert_eq!(Locale::from_device(Some("vi-VN"), Some("XX")), Locale { hl: "vi", gl: "VN" });
+        assert_eq!(Locale::from_device(Some("vi"), Some("XX")), Locale { hl: "vi", gl: "US" });
+        assert_eq!(Locale::from_device(Some("xx-YY"), Some("JP")), Locale { hl: "en", gl: "JP" });
+        assert_eq!(Locale::from_device(Some("xx-YY"), Some("XX")), ENGLISH);
+        assert_eq!(Locale::from_device(None, None), ENGLISH);
+        assert_eq!(Locale::from_device(Some("VI_vn"), Some("vn")), Locale { hl: "vi", gl: "VN" });
     }
 
     #[test]

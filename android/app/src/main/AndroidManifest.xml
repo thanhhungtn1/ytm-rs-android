@@ -45,9 +45,23 @@
         android:theme="@style/Theme.YTMusic"
         android:windowSoftInputMode="adjustResize">
 
+        <!-- Android Auto (phone projection) and Android Automotive OS: declaring
+             media support here is what makes the app appear in Android Auto's
+             app list and on car launchers. Android Auto discovers the app through
+             the exported PlaybackService below and renders its own browse and
+             playback UI from the media tree that service serves. -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+
+        <!-- Required by Android Auto / AAOS design checks: monochrome icon shown
+             on media cards, and the accent color used to style in-car controls. -->
+        <meta-data
+            android:name="androidx.car.app.TintableAttributionIcon"
+            android:resource="@drawable/ic_car_attribution" />
+        <meta-data
+            android:name="com.google.android.gms.car.application.theme"
+            android:resource="@style/Theme.YTMusic.Car" />
 
         <activity
             android:name=".MainActivity"
@@ -74,12 +88,18 @@
 
         <service
             android:name=".media.PlaybackService"
+            android:label="@string/app_name"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+            <!-- Voice actions ("play <song>" in the car): MediaLibraryService's
+                 legacy bridge turns these into onSearch / onGetSearchResult. -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
             </intent-filter>
         </service>
     </application>

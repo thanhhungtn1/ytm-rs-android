@@ -21,6 +21,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.ytm_android_ffi.AndroidCoreInfo
 import uniffi.ytm_android_ffi.FfiAccountInfo
+import uniffi.ytm_android_ffi.FfiContentCountry
+import uniffi.ytm_android_ffi.FfiContentLanguage
+import uniffi.ytm_android_ffi.FfiContentLocale
 import uniffi.ytm_android_ffi.FfiArtistPage
 import uniffi.ytm_android_ffi.FfiCard
 import uniffi.ytm_android_ffi.FfiCollection
@@ -61,6 +64,7 @@ data class UiState(
     val exploreFeed: FfiExploreFeed? = null,
     val exploreLoading: Boolean = false,
     val moodShelves: List<FfiShelf> = emptyList(),
+    val moodParams: String? = null,
     val moodLoading: Boolean = false,
     val searchQuery: String = "",
     val recentSearches: List<String> = emptyList(),
@@ -77,7 +81,13 @@ data class UiState(
     val account: FfiAccountInfo = FfiAccountInfo(name = "", avatarUrl = null, signedIn = false),
     val highContrastCarMode: Boolean = false,
     val reduceMotion: Boolean = false,
+    val contentLanguage: String = "en",
+    val contentCountry: String = "US",
+    val contentLocaleAuto: Boolean = true,
+    val contentLanguageOptions: List<FfiContentLanguage> = emptyList(),
+    val contentCountryOptions: List<FfiContentCountry> = emptyList(),
     val voiceSearchLanguage: String? = null,
+    val voiceLanguagePickerOpen: Boolean = false,
     val actionTrack: FfiTrack? = null,
     val toastMessage: String? = null,
     val coreInfo: AndroidCoreInfo? = null,
@@ -96,6 +106,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             recentSearches = repository.sessionStore.getRecentSearches(),
             highContrastCarMode = repository.sessionStore.getHighContrastCar(),
             reduceMotion = repository.sessionStore.getReduceMotion(),
+            contentLanguage = repository.initialContentLocale.hl,
+            contentCountry = repository.initialContentLocale.gl,
+            contentLocaleAuto = repository.contentLocaleAuto,
+            contentLanguageOptions = repository.contentLanguageOptions,
+            contentCountryOptions = repository.contentCountryOptions,
             voiceSearchLanguage = repository.sessionStore.getVoiceSearchLanguage(),
             coreInfo = repository.coreInfo,
         ),
@@ -164,6 +179,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (cur.nowPlayingOpen) {
             setNowPlayingOpen(false)
+            return true
+        }
+        if (cur.voiceLanguagePickerOpen) {
+            dismissVoiceLanguagePicker()
             return true
         }
         if (cur.actionTrack != null) {
@@ -248,7 +267,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadMood(params: String) {
-        _ui.update { it.copy(moodLoading = true, moodShelves = emptyList()) }
+        // Keep the shelves on screen when refreshing the same mood (pull-to-refresh);
+        // a different mood starts empty so the previous one's shelves never show under it.
+        _ui.update { state ->
+            state.copy(
+                moodLoading = true,
+                moodParams = params,
+                moodShelves = if (state.moodParams == params) state.moodShelves else emptyList(),
+            )
+        }
         viewModelScope.launch {
             repository.fetchMood(params).fold(
                 onSuccess = { shelves -> _ui.update { it.copy(moodShelves = shelves, moodLoading = false) } },
@@ -329,7 +356,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadCollection(id: String, isAlbum: Boolean) {
-        _ui.update { it.copy(collectionLoading = true, collection = null) }
+        // Keep the tracks on screen when refreshing the same collection (pull-to-refresh);
+        // a different one starts empty so its loading state shows instead of the old list.
+        _ui.update { state ->
+            val current = state.collection
+            val same = current != null && current.id == id && current.isAlbum == isAlbum
+            state.copy(collectionLoading = true, collection = if (same) current else null)
+        }
         viewModelScope.launch {
             repository.fetchCollection(id, isAlbum).fold(
                 onSuccess = { col -> _ui.update { it.copy(collection = col, collectionLoading = false) } },
@@ -342,7 +375,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadArtist(id: String) {
-        _ui.update { it.copy(artistLoading = true, artist = null) }
+        // Keep the page on screen when refreshing the same artist (pull-to-refresh);
+        // a different one starts empty so its loading state shows instead of the old page.
+        _ui.update { state ->
+            val same = state.artist?.id == id
+            state.copy(artistLoading = true, artist = if (same) state.artist else null)
+        }
         viewModelScope.launch {
             repository.fetchArtist(id).fold(
                 onSuccess = { page -> _ui.update { it.copy(artist = page, artistLoading = false) } },
@@ -451,6 +489,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = languageTag?.trim()?.takeIf { it.isNotEmpty() }
         repository.sessionStore.setVoiceSearchLanguage(normalized)
         _ui.update { it.copy(voiceSearchLanguage = normalized) }
+    }
+
+    fun showVoiceLanguagePicker() {
+        _ui.update { if (it.voiceLanguagePickerOpen) it else it.copy(voiceLanguagePickerOpen = true) }
+    }
+
+    fun dismissVoiceLanguagePicker() {
+        _ui.update { if (it.voiceLanguagePickerOpen) it.copy(voiceLanguagePickerOpen = false) else it }
+    }
+
+    fun setContentLanguage(languageCode: String) =
+        setContentLocale(languageCode, _ui.value.contentCountry)
+
+    fun setContentCountry(countryCode: String) =
+        setContentLocale(_ui.value.contentLanguage, countryCode)
+
+    fun useAutoContentLocale() {
+        if (_ui.value.contentLocaleAuto) return
+        viewModelScope.launch {
+            repository.useAutoContentLocale().fold(
+                onSuccess = { applied -> applyContentLocale(applied, auto = true) },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Song info language failed") },
+            )
+        }
+    }
+
+    private fun setContentLocale(languageCode: String, countryCode: String) {
+        val cur = _ui.value
+        if (!cur.contentLocaleAuto && cur.contentLanguage == languageCode && cur.contentCountry == countryCode) return
+        viewModelScope.launch {
+            repository.setContentLocale(languageCode, countryCode).fold(
+                onSuccess = { applied -> applyContentLocale(applied, auto = false) },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Song info language failed") },
+            )
+        }
+    }
+
+    /** Desktop applies Song info at once: what's on screen is asked for again, in the new language. */
+    private fun applyContentLocale(applied: FfiContentLocale, auto: Boolean) {
+        _ui.update {
+            it.copy(
+                contentLanguage = applied.hl,
+                contentCountry = applied.gl,
+                contentLocaleAuto = auto,
+                homeFeed = null,
+                exploreFeed = null,
+                moodShelves = emptyList(),
+                moodParams = null,
+                searchResults = null,
+                suggestions = null,
+                library = null,
+                collection = null,
+                artist = null,
+            )
+        }
+        if (_ui.value.currentRoute == AppRoute.Settings) {
+            loadHome(_ui.value.selectedMoodParams)
+        } else {
+            refreshCurrent()
+        }
     }
 
     /** Records a clip from the microphone and asks Shazam, then YouTube Music. */

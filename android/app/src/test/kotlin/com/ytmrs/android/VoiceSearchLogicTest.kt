@@ -1,7 +1,10 @@
 package com.ytmrs.android
 
+import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
 import com.ytmrs.android.voice.firstSpokenQuery
+import com.ytmrs.android.voice.initialVoiceLanguagePickerIndex
 import com.ytmrs.android.voice.resolveVoiceIntentConfig
+import com.ytmrs.android.voice.voiceLanguagePickerOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -50,6 +53,35 @@ class VoiceSearchLogicTest {
         val config = resolveVoiceIntentConfig(selectedLanguageTag = "vi-VN", sdkInt = 34)
         assertEquals("vi-VN", config.languageTag)
         assertFalse(config.enableLanguageDetection)
+    }
+
+    @Test
+    fun voiceLanguagePresets_prioritizeEnglishAndVietnamese() {
+        assertEquals(listOf("en-US", "vi-VN"), VOICE_LANGUAGE_PRESETS.take(2).map { it.tag })
+    }
+
+    @Test
+    fun voiceLanguagePickerOptions_englishAndVietnameseFirstThenAuto() {
+        val options = voiceLanguagePickerOptions("Auto")
+        assertEquals(
+            listOf("en-US", "vi-VN", null, "ja-JP", "ko-KR", "zh-CN", "es-ES", "fr-FR"),
+            options.map { it.tag },
+        )
+        assertEquals("Auto", options[2].label)
+    }
+
+    @Test
+    fun initialVoiceLanguagePickerIndex_savedLanguageGetsItsRow() {
+        val options = voiceLanguagePickerOptions("Auto")
+        assertEquals(1, initialVoiceLanguagePickerIndex(options, "vi-VN"))
+        assertEquals(2, initialVoiceLanguagePickerIndex(options, null))
+        assertEquals(2, initialVoiceLanguagePickerIndex(options, "  "))
+    }
+
+    @Test
+    fun initialVoiceLanguagePickerIndex_unknownLanguageFallsBackToFirstRow() {
+        val options = voiceLanguagePickerOptions("Auto")
+        assertEquals(0, initialVoiceLanguagePickerIndex(options, "de-DE"))
     }
 
     @Test

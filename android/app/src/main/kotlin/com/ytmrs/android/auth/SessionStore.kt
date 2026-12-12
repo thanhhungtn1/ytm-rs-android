@@ -47,6 +47,30 @@ class SessionStore(context: Context) {
         prefs.edit().putBoolean(KEY_PREFER_VIDEO_MODE, preferVideo).apply()
     }
 
+    // Settings › Song info, as desktop saves them. Absent means automatic: the
+    // device's language/region, re-read at every launch (see ContentLocale).
+    fun getContentLanguage(): String? =
+        prefs.getString(KEY_CONTENT_LANGUAGE, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setContentLanguage(languageCode: String?) {
+        val normalized = languageCode?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit().apply {
+            if (normalized == null) remove(KEY_CONTENT_LANGUAGE)
+            else putString(KEY_CONTENT_LANGUAGE, normalized)
+        }.apply()
+    }
+
+    fun getContentCountry(): String? =
+        prefs.getString(KEY_CONTENT_COUNTRY, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setContentCountry(countryCode: String?) {
+        val normalized = countryCode?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit().apply {
+            if (normalized == null) remove(KEY_CONTENT_COUNTRY)
+            else putString(KEY_CONTENT_COUNTRY, normalized)
+        }.apply()
+    }
+
     fun getVoiceSearchLanguage(): String? =
         prefs.getString(KEY_VOICE_SEARCH_LANGUAGE, null)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -107,6 +131,8 @@ class SessionStore(context: Context) {
         const val KEY_REDUCE_MOTION = "reduce_motion"
         const val KEY_VIDEO_QUALITY = "video_quality"
         const val KEY_PREFER_VIDEO_MODE = "prefer_video_mode"
+        const val KEY_CONTENT_LANGUAGE = "content_language"
+        const val KEY_CONTENT_COUNTRY = "content_country"
         const val KEY_VOICE_SEARCH_LANGUAGE = "voice_search_language"
         const val KEY_RECENT_SEARCHES = "recent_searches"
         const val MAX_RECENT_SEARCHES = 20

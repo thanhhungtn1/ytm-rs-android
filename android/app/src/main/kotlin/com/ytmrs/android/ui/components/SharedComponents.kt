@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -58,6 +59,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -124,6 +126,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -164,6 +168,9 @@ import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.RecognizeState
 import com.ytmrs.android.ui.isCurrentSong
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.voice.VoiceLanguageOption
+import com.ytmrs.android.voice.initialVoiceLanguagePickerIndex
+import com.ytmrs.android.voice.voiceLanguagePickerOptions
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import uniffi.ytm_android_ffi.FfiCard
@@ -637,7 +644,7 @@ fun YtmSearchPill(
     Row(
         modifier = modifier
             .onGloballyPositioned { boundsHolder?.boundsInRoot = it.boundsInRoot() }
-            .height(44.dp)
+            .height(52.dp)
             .clip(YtmTokens.SearchPillShape)
             .background(YtmTokens.GlassBar)
             .border(1.dp, YtmTokens.GlassBorder, YtmTokens.SearchPillShape)
@@ -681,13 +688,13 @@ fun YtmSearchPill(
         if (query.isNotEmpty()) {
             IconButton(
                 onClick = { onQueryChange("") },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Clear",
                     tint = YtmTokens.TextDim,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -698,30 +705,37 @@ fun YtmSearchPill(
                     keyboard?.hide()
                     onRequestRecognizeSong()
                 },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Headphones,
                     contentDescription = stringResource(R.string.recognize_song_label),
                     tint = YtmTokens.TextDim,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
         }
         if (onRequestVoiceSearch != null) {
+            // The mic is the primary voice entry point — on the car head unit it's
+            // used while driving — so it gets a full 48dp accent-filled target
+            // with a large icon instead of a small dim glyph in the pill.
+            Spacer(modifier = Modifier.width(4.dp))
             IconButton(
                 onClick = {
                     focusManager.clearFocus(force = true)
                     keyboard?.hide()
                     onRequestVoiceSearch()
                 },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(accent),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Mic,
                     contentDescription = stringResource(R.string.voice_search_label),
-                    tint = YtmTokens.TextDim,
-                    modifier = Modifier.size(18.dp),
+                    tint = YtmTokens.Text,
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
@@ -1910,6 +1924,143 @@ private fun FullscreenProgressBar(
                 imageVector = icon,
                 contentDescription = "Repeat",
                 tint = if (playback.repeatMode != RepeatMode.Off) accent else Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Shown when the mic is tapped, before the system recognizer opens: the user
+ * picks the language they are about to speak in. English and Vietnamese are
+ * the first two rows (see [voiceLanguagePickerOptions]); the saved language
+ * starts focused, so on TV pressing OK straight away speaks in it.
+ */
+@Composable
+fun YtmVoiceSearchLanguageDialog(
+    accent: Color,
+    selectedLanguageTag: String?,
+    onDismiss: () -> Unit,
+    onSelect: (String?) -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        val autoLabel = stringResource(R.string.voice_search_language_auto)
+        val options = remember(autoLabel) { voiceLanguagePickerOptions(autoLabel) }
+        val initialIndex = remember(options, selectedLanguageTag) {
+            initialVoiceLanguagePickerIndex(options, selectedLanguageTag)
+        }
+        val initialFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(initialIndex) { initialFocusRequester.requestFocus() }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF515121A))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Mic, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.voice_search_language_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = YtmTokens.Text,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(R.string.voice_search_language_pick_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtmTokens.TextDim,
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.recognize_cancel),
+                        tint = YtmTokens.TextDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEachIndexed { index, option ->
+                    VoiceLanguagePickerRow(
+                        option = option,
+                        accent = accent,
+                        selected = option.tag == selectedLanguageTag?.trim()?.takeIf { it.isNotEmpty() },
+                        focusRequester = if (index == initialIndex) initialFocusRequester else null,
+                    ) { onSelect(option.tag) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceLanguagePickerRow(
+    option: VoiceLanguageOption,
+    accent: Color,
+    selected: Boolean,
+    focusRequester: FocusRequester?,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(999.dp)
+    val focusModifier = if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(shape)
+            .background(
+                when {
+                    focused -> accent
+                    selected -> accent.copy(alpha = 0.26f)
+                    else -> Color.White.copy(alpha = 0.08f)
+                },
+            )
+            .border(
+                width = if (focused) 2.5.dp else 1.dp,
+                color = if (focused || selected) accent else YtmTokens.GlassBorder,
+                shape = shape,
+            )
+            .then(focusModifier)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = option.label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (focused) Color.Black else YtmTokens.Text,
+            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Icon(
+                Icons.Rounded.Check,
+                contentDescription = null,
+                tint = if (focused) Color.Black else accent,
                 modifier = Modifier.size(20.dp),
             )
         }
