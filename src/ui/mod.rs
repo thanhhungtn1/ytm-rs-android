@@ -397,6 +397,8 @@ enum Dialog {
     SongInfo { track: Track, credits: SongCredits },
     /// An album's or playlist's description, in full under its `title`.
     Description { title: String, text: String },
+    /// Manual lyrics search and local file import for a track.
+    ManualLyrics(dialogs::ManualLyrics),
     AlbumCover(dialogs::AlbumCover),
 }
 
@@ -557,6 +559,8 @@ pub struct App {
     queue_pending: Vec<(Target, bool)>,
     /// The last link to play or open whose answer (`Req::Link`) isn't here yet.
     link_pending: Option<Link>,
+    /// Clicks on unlinked artist credits so far, to number each one's lookup.
+    link_asks: u64,
     /// The song a link is playing and where in it the link starts it, while it's started
     /// (`play_from_link`).
     link_start: Option<(String, Duration)>,
@@ -634,6 +638,9 @@ pub struct App {
     /// Subscribes and unsubscribes: the one under way, and what they settled.
     subscriptions: actions::Subscriptions,
     library: Option<Library>,
+    /// Playlists made here lately, with when: YouTube Music's own list takes a few
+    /// seconds to have one, so a library loaded meanwhile is shown with them (#974).
+    made_playlists: Vec<(Card, std::time::Instant)>,
     /// When the library was last requested; the sidebar spinner gives up after a while.
     library_requested: std::time::Instant,
     history: Option<Vec<Track>>,
@@ -953,10 +960,19 @@ pub struct App {
     mini: mini::Mini,
     /// Every source's lyrics for the current song (by video ID).
     lyrics: Option<(String, LyricsSet)>,
+    /// Whether the current song's lyrics were manually chosen or imported by the user.
+    lyrics_custom: bool,
+    /// Monotonic counter for matching manual lyrics search responses.
+    manual_lyrics_gen: u64,
+    /// Custom-lyrics saves and resets per song, so a late answer doesn't undo a newer one.
+    lyric_edits: lyrics_ask::LyricEdits,
     /// Romanization/translation for one source's lines: (video ID, source key, language, extras).
     lyrics_extras: Option<(String, String, String, crate::translate::Extras)>,
     /// The extras last asked for, so each is requested once.
     extras_asked: Option<(String, String, String)>,
+    /// Bumped when the shown lyrics change under an ask still on its way (a custom pick, a
+    /// reset), so an answer about the lyrics that were shown before is dropped.
+    lyrics_extras_gen: u64,
     /// When the playing song's lyrics are asked for (`ask_lyrics`).
     lyrics_ask: lyrics_ask::LyricsAsk,
     show_roman: bool,
@@ -1141,6 +1157,7 @@ impl App {
         let get = |k: &str| storage.and_then(|s| s.get_string(k));
         // Dev hook: YTM_FONT=<font name> tries a font without saving it.
         theme::set_font_choice(&dev_var("YTM_FONT").map(str::to_owned).or_else(|| get("font")).unwrap_or_default());
+        theme::set_lyric_font_choice(&get("lyric_font").unwrap_or_default());
         let discord_enabled = get("discord_enabled").is_none_or(|v| v == "1");
         let remote_enabled = get("remote_enabled").is_some_and(|v| v == "1");
         let app_icon = crate::appicon::load(backend.data_dir());
@@ -1237,6 +1254,7 @@ impl App {
             play_pending: None,
             queue_pending: Vec::new(),
             link_pending: None,
+            link_asks: 0,
             link_start: None,
             link_preview: None,
             bg,
@@ -1276,6 +1294,7 @@ impl App {
             artist: None,
             subscriptions: actions::Subscriptions::default(),
             library: None,
+            made_playlists: Vec::new(),
             library_requested: std::time::Instant::now(),
             history: None,
             uploads: None,
@@ -1520,8 +1539,12 @@ impl App {
             video_full: false,
             mini: mini::Mini::load(get),
             lyrics: None,
+            lyrics_custom: false,
+            manual_lyrics_gen: 0,
+            lyric_edits: lyrics_ask::LyricEdits::default(),
             lyrics_extras: None,
             extras_asked: None,
+            lyrics_extras_gen: 0,
             lyrics_ask: Default::default(),
             show_roman: get("show_roman").is_none_or(|v| v == "1"),
             show_trans: get("show_trans").is_none_or(|v| v == "1"),
@@ -1790,7 +1813,7 @@ impl App {
         self.online_wait = ONLINE_WAIT_FIRST;
         self.reset_search();
         // A page still looked up from a link isn't the newest place to go any more.
-        self.link_pending.take_if(|l| matches!(l, Link::Resolve(_)));
+        self.link_pending.take_if(|l| matches!(l, Link::Resolve(_) | Link::SongArtist { .. }));
         self.settings_query.clear();
         // Choosing a transfer match lasts while searching; any other page ends it.
         if !matches!(self.page, Page::Search(_)) {
@@ -2038,6 +2061,33 @@ impl App {
     fn bar_height(&self) -> f32 {
         let c = &self.look().chrome;
         if c.player_bar == crate::preset::PlayerBar::Floating { c.bar_height + c.bar_margin[1] } else { c.bar_height }
+    }
+
+    pub(super) fn open_manual_lyrics_dialog(&mut self) {
+        let Some(track) = self.playing_track().cloned() else { return };
+        let secs = track
+            .duration
+            .or_else(|| self.audio.status.duration().map(|d| d.as_secs() as u32).filter(|&s| s > 0));
+        let duration = match secs {
+            Some(s) if s >= 3600 => format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60),
+            Some(s) => format!("{}:{:02}", s / 60, s % 60),
+            None => String::new(),
+        };
+        // A day at most: no song is longer, and it keeps the milliseconds in range.
+        let track_duration_ms = secs.map_or(0, |s| s.min(86_400) as i32 * 1000);
+        self.dialog = Some(Dialog::ManualLyrics(dialogs::ManualLyrics {
+            video_id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist_line(),
+            album: track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+            duration,
+            track_duration_ms,
+            searching: false,
+            generation: 0,
+            results: None,
+            import_error: None,
+            picked_import: std::sync::Arc::default(),
+        }));
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -3001,6 +3051,7 @@ impl eframe::App for App {
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());
         }
+        storage.set_string("lyric_font", theme::lyric_font_choice());
         storage.set_string("accent_controls", b(self.accent_controls));
         storage.set_string("anim_bg", b(self.anim_bg));
         storage.set_string("queue_width", format!("{:.0}", self.queue_w));

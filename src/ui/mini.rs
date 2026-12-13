@@ -33,6 +33,11 @@ use crate::theme::{self, icon};
 pub const SIZE: Vec2 = vec2(400.0, 112.0);
 const MIN_W: f32 = 330.0;
 const MAX_W: f32 = 720.0;
+/// Rows of the strip's Up next list in sight; the rest scrolls.
+const UP_NEXT_ROWS: usize = 5;
+const UP_NEXT_ROW: f32 = 40.0;
+/// The list's height, with its 6 px margin above and below.
+const UP_NEXT_H: f32 = UP_NEXT_ROWS as f32 * UP_NEXT_ROW + 12.0;
 /// Kept above other windows until unpinned.
 const PINNED_BY_DEFAULT: bool = true;
 /// What the strip's × does.
@@ -46,7 +51,7 @@ const CREDIT_SECS: f64 = 6.0;
 /// The open pill's button that grows it into a card with more of the song: only where the
 /// window can be clipped to a shape (Windows). Elsewhere a window big enough for the card
 /// would take the clicks meant for what's around the pill.
-const CARD: bool = cfg!(windows);
+pub(super) const CARD: bool = cfg!(windows);
 const PILL_REST: f32 = 216.0;
 const PILL_OPEN: f32 = 290.0 + if CARD { 26.0 } else { 0.0 };
 const PILL_HEIGHT: f32 = 56.0;
@@ -482,6 +487,31 @@ fn go_size(target: Place, zoom: f32, mini: bool) -> Vec2 {
     if mini { clamp_size(target).size() } else { target.size_at(zoom) }
 }
 
+/// How far up (points) a window at `outer` moves to stay above `area`'s bottom once it's
+/// `grow` taller: no further than the area's top.
+fn lift_for(outer: Rect, grow: f32, area: Rect) -> f32 {
+    (outer.max.y + grow - area.max.y).min(outer.min.y - area.min.y).max(0.0)
+}
+
+/// The window's corner is no longer where the app put it: the user moved it.
+fn moved_since(at: Pos2, now: Pos2) -> bool {
+    (now - at).length() > 2.0
+}
+
+/// What the Up next list shows, to start it at the top when that changes: the song
+/// playing, the queue's length and every song after it. Any reorder or replacement of
+/// the songs to come changes it.
+fn up_next_key(index: Option<usize>, len: usize, id: impl Fn(usize) -> Option<u64>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let start = index.map_or(0, |i| i + 1);
+    (index, len, index.and_then(&id)).hash(&mut h);
+    for i in start..len {
+        id(i).hash(&mut h);
+    }
+    h.finish()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     /// Waiting for a maximized full window to come down, so its normal place is known.
@@ -517,6 +547,9 @@ pub struct Mini {
     /// Activation behavior of the full macOS window, saved while showing the mini player.
     #[cfg(target_os = "macos")]
     full_prevents_activation: Option<bool>,
+    /// Hears the pointer over the mini player while another app is in front.
+    #[cfg(target_os = "macos")]
+    hover_area: Option<objc2::rc::Retained<objc2_app_kit::NSTrackingArea>>,
     swipe: swipe::Swipe,
     /// The strip is showing.
     on: bool,
@@ -556,6 +589,8 @@ pub struct Mini {
     pill_lyric_key: u64,
     /// The full lyrics the pill shows, credits cleared, for that song and source.
     pill_lyric_lines: Option<crate::lyrics::Lyrics>,
+    /// Which of those lines sing their romanization in place of the lyric.
+    pill_lyric_romanized: Vec<bool>,
     /// The line being sung's block height, for the pill's one-line window.
     pill_lyric_h: f32,
     /// The pill has the line being sung to show right now.
@@ -599,6 +634,15 @@ pub struct Mini {
     card: bool,
     /// The card opens upwards from the pill; else downwards. Chosen as it opens.
     up: bool,
+    /// The strip shows its Up next list below, the window grown for it.
+    up_next: bool,
+    /// The monitor's work area as last seen while the strip showed, in points like the
+    /// window's outer rectangle.
+    work_area: Option<Rect>,
+    /// How far opening Up next moved the window up (points) to keep the list above the
+    /// work area's bottom, and where that left its outer corner. It moves back down as the
+    /// list closes, unless it's been moved since.
+    up_next_lift: Option<(f32, Pos2)>,
     /// When the card was last asked for, so the second click of a double-click on More
     /// can't land on what has grown under the pointer.
     card_at: f64,
@@ -629,6 +673,8 @@ impl Mini {
         Mini {
             #[cfg(target_os = "macos")]
             full_prevents_activation: None,
+            #[cfg(target_os = "macos")]
+            hover_area: None,
             swipe: Default::default(),
             on: false,
             #[cfg(target_os = "macos")]
@@ -650,6 +696,7 @@ impl Mini {
             pill_lyric_view: Default::default(),
             pill_lyric_key: 0,
             pill_lyric_lines: None,
+            pill_lyric_romanized: Vec::new(),
             pill_lyric_h: 0.0,
             pill_lyric_live: false,
             lyric_view: Default::default(),
@@ -679,6 +726,9 @@ impl Mini {
             shape: None,
             card: false,
             up: true,
+            up_next: false,
+            work_area: None,
+            up_next_lift: None,
             card_at: f64::NEG_INFINITY,
             video_shape: None,
             shaped: None,
@@ -782,6 +832,51 @@ impl Mini {
         let fits_up = pill_top - CARD_TRAVEL * ppp >= area.top();
         let fits_down = pill_top + CARD_SIZE.y * ppp <= area.bottom();
         fits_up || !fits_down
+    }
+
+    /// The strip's height now: with its Up next list while that's open. Every size asked
+    /// for the strip goes by it; its saved place keeps the strip's own height.
+    fn strip_h(&self) -> f32 {
+        mini_size().y + if self.up_next && !pill_active() && !video_active() { UP_NEXT_H } else { 0.0 }
+    }
+
+    /// Show or hide the strip's Up next list, growing or shrinking the window for it. Near
+    /// the work area's bottom (the taskbar), the window moves up as far as the list needs,
+    /// and back down as it closes unless it's been moved meanwhile.
+    fn set_up_next(&mut self, ctx: &egui::Context, on: bool) {
+        let was = self.up_next;
+        self.up_next = on;
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        // Moved up before growing, and shrunk before moving down: never below the bottom.
+        if on && !was {
+            self.up_next_lift = None;
+            if let (Some(outer), Some(area)) = (outer, self.work_area) {
+                let lift = lift_for(outer, UP_NEXT_H, area);
+                if lift > 0.0 {
+                    let to = outer.min - vec2(0.0, lift);
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
+                    self.up_next_lift = Some((lift, to));
+                }
+            }
+        }
+        self.limits(ctx, true);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(ctx.content_rect().width(), self.strip_h())));
+        if !on
+            && let Some((lift, at)) = self.up_next_lift.take()
+            && let Some(outer) = outer
+            && !moved_since(at, outer.min)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(outer.min + vec2(0.0, lift)));
+        }
+    }
+
+    /// The strip's place without the move Up next made for its list, while the window is
+    /// still where that left it: the place to reopen at, and to save.
+    fn unlifted(&self, ctx: &egui::Context, p: Place) -> Place {
+        match (self.up_next_lift, ctx.input(|i| i.viewport().outer_rect)) {
+            (Some((lift, at)), Some(outer)) if !moved_since(at, outer.min) => Place { y: p.y + (lift * ctx.pixels_per_point()).round(), ..p },
+            _ => p,
+        }
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {
@@ -901,8 +996,8 @@ impl Mini {
     #[cfg(target_os = "macos")]
     pub(super) fn sync_click_activation(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use objc2::runtime::NSObjectProtocol;
-        use objc2::{msg_send, sel};
-        use objc2_app_kit::NSView;
+        use objc2::{AllocAnyThread, msg_send, sel};
+        use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions as Track, NSView};
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
         if self.showing() == self.full_prevents_activation.is_some() {
@@ -925,6 +1020,19 @@ impl Mini {
                     true
                 });
                 let _: () = msg_send![&*window, _setPreventsActivation: value];
+            }
+            // The pointer's moves only reach the key window, which a mini player whose
+            // clicks don't activate the app never becomes: with another app in front,
+            // pointing at it wouldn't bring out its buttons. Tracked whichever app is active.
+            match self.hover_area.take() {
+                Some(area) => view.removeTrackingArea(&area),
+                None => {
+                    let options = Track::MouseEnteredAndExited | Track::MouseMoved | Track::ActiveAlways | Track::InVisibleRect;
+                    // SAFETY: the view takes its own area's events, and no user info is passed.
+                    let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), objc2_foundation::NSRect::ZERO, options, Some(view.as_ref()), None) };
+                    view.addTrackingArea(&area);
+                    self.hover_area = Some(area);
+                }
             }
             // A click on the mini player didn't make this the active app, so the full
             // window would come back behind the one in front.
@@ -949,6 +1057,8 @@ impl Mini {
         // The window's title follows (`App::sync_title`).
         let mut step = Step::Resize;
         self.card = false;
+        // The strip opens without its Up next list, at its usual height.
+        self.up_next = false;
         if to_mini {
             self.was_maximized = ctx.input(|i| i.viewport().maximized == Some(true));
             if self.was_maximized {
@@ -1087,7 +1197,7 @@ impl Mini {
             self.limits(ctx, self.on);
             // Nor through a zoom: the strip is asked for its own size again.
             if self.on && !video_active() && !pill_active() && let Some(p) = self.place {
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(clamp_size(p).size()));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(clamp_size(p).w, self.strip_h())));
             }
         }
         if self.restored_max.is_some() && self.switch.is_none() && ctx.input(|i| i.viewport().maximized == Some(false)) {
@@ -1104,7 +1214,7 @@ impl Mini {
             && !maximized
             && let Some(p) = Place::current(ctx).filter(|p| p.w >= width_limits().0 - 1.0)
         {
-            let p = clamp_size(p);
+            let p = self.unlifted(ctx, clamp_size(p));
             self.set_place(p);
         }
         // Full screen fills the monitor whatever the zoom: no minimum then.
@@ -1278,6 +1388,7 @@ impl Mini {
             crate::fullscreen::set_window_shape(None);
         }
         if to_mini {
+            self.up_next_lift = None;
             self.full = now_place.map(|p| (self.full_place(p, full_frame), self.was_maximized));
             let target = match (self.place(), now_place) {
                 // Test runs stay off-screen, where they are; YTM_MINI_W tries other widths.
@@ -1299,9 +1410,10 @@ impl Mini {
             self.go(ctx, target, false, true)
         } else {
             if let Some(p) = now_place {
-                let p = clamp_size(p);
+                let p = self.unlifted(ctx, clamp_size(p));
                 self.set_place(p);
             }
+            self.up_next_lift = None;
             set_level(ctx, false);
             // Kept until the window has settled: a save meanwhile still writes it.
             match self.full {
@@ -1356,7 +1468,7 @@ impl Mini {
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(VIDEO_MIN));
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(VIDEO_MAX));
         } else if mini {
-            let ((min, max), h) = (width_limits(), mini_size().y);
+            let ((min, max), h) = (width_limits(), self.strip_h());
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(min, h)));
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(vec2(max, h)));
         } else {
@@ -1368,15 +1480,17 @@ impl Mini {
 }
 
 /// The strip: cover, title and artists, rating and playback controls, a seek
-/// line along the bottom, and pin / full window / close at the top right.
+/// line along the bottom, and Up next / pin / full window / close at the top right.
 pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let ctx = ui.ctx().clone();
-    let r = ctx.content_rect();
+    let full = ctx.content_rect();
+    // The strip keeps its height; an open Up next list sits below it.
+    let r = Rect::from_min_size(full.min, vec2(full.width(), full.height().min(SIZE.y)));
     // Its background moves the window; a double-click goes back to the full window.
     if titlebar::drag_strip(ui, r, "mini").double_clicked() {
         app.actions.push(Action::Mini(false));
     }
-    ui.painter().rect_filled(r, 0.0, theme::panel(0.18));
+    ui.painter().rect_filled(full, 0.0, theme::panel(0.18));
 
     let track = app.current().cloned();
     let pad = 12.0;
@@ -1395,10 +1509,10 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let scope = ui.scope_id();
     // By a key, not the label: the pin's changes, and its focus has to stay.
     let btn_id = move |key: &str| scope.with(("mini-btn", key));
-    let focused = ctx.memory(|m| m.focused()).is_some_and(|f| ["close", "full", "pin"].iter().any(|k| btn_id(k) == f));
+    let focused = ctx.memory(|m| m.focused()).is_some_and(|f| ["close", "full", "pin", "up-next"].iter().any(|k| btn_id(k) == f));
     let over = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p));
     let reveal = theme::anim_bool(&ctx, "mini-btns", over || focused, 0.15);
-    let count = if own_close_button() { 3.0 } else { 2.0 };
+    let count = if own_close_button() { 4.0 } else { 3.0 };
 
     // Title and artists.
     let x0 = art.right() + 12.0;
@@ -1458,6 +1572,10 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let pinned = app.mini.pinned;
     if top_btn(ui, if pinned { icon::PIN } else { icon::PIN_OFF }, "pin", if pinned { crate::tr!("ui-unpin-window") } else { crate::tr!("settings-keep-on-top") }, false, pinned) {
         app.mini.set_pinned(&ctx, !pinned);
+    }
+    let up_next = app.mini.up_next;
+    if top_btn(ui, icon::LIST_MUSIC, "up-next", crate::tr!("ui-up-next"), false, up_next) {
+        app.mini.set_up_next(&ctx, !up_next);
     }
 
     // One group, centred under the text: like, dislike, previous, play, next, volume.
@@ -1537,6 +1655,65 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     seek_line(app, ui, r, track.as_ref());
+    if app.mini.up_next && full.height() > r.height() {
+        up_next_list(app, ui, Rect::from_min_max(pos2(full.left(), r.bottom()), full.max));
+    }
+}
+
+/// The strip's Up next: the songs after the current one, or the queue from its start when
+/// none is current. A click plays that song.
+fn up_next_list(app: &mut App, ui: &mut Ui, area: Rect) {
+    let start = app.queue.index.map_or(0, |i| i + 1);
+    let len = app.queue.entries.len();
+    // Another song, or a queue replaced or reshuffled: back to the top, where the next
+    // song shows. Noted while the list is empty too, so what follows starts at the top.
+    let entries = &app.queue.entries;
+    let key = up_next_key(app.queue.index, len, |i| entries.get(i).map(|e| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        e.track.id.hash(&mut h);
+        h.finish()
+    }));
+    let key_id = ui.scope_id().with("mini-up-next-key");
+    let moved = ui.ctx().data_mut(|d| {
+        let was = d.get_temp::<u64>(key_id);
+        d.insert_temp(key_id, key);
+        was.is_some_and(|was| was != key)
+    });
+    if start >= len {
+        text_at(ui, area.min + vec2(14.0, 12.0), crate::tr!("ui-empty-queue"), theme::regular(12.5), theme::text_dim(), area.width() - 28.0);
+        return;
+    }
+    let mut list = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink(6.0)));
+    list.spacing_mut().item_spacing.y = 0.0;
+    let mut jump = None;
+    let mut scroll = egui::ScrollArea::vertical().id_salt("mini-up-next").auto_shrink(false);
+    if moved {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    // Only the rows in sight are drawn, however long the queue.
+    scroll.show_rows(&mut list, UP_NEXT_ROW, len - start, |ui, rows| {
+        for i in rows.map(|r| r + start) {
+            let t = &app.queue.entries[i].track;
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), UP_NEXT_ROW), Sense::click());
+            let resp = named(resp, &super::widgets::song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter().rect_filled(rect, 6.0, theme::glass(0.08));
+            }
+            let art = Rect::from_min_size(rect.min + Vec2::splat(4.0), Vec2::splat(UP_NEXT_ROW - 8.0));
+            paint_cover(ui, art, &t.thumbs, theme::thumb_radius(), 1.0);
+            let (x, w) = (art.right() + 10.0, rect.right() - art.right() - 16.0);
+            let artists = t.artist_line();
+            text_at(ui, pos2(x, rect.top() + 4.0), &t.title, theme::semibold(12.5), theme::text(), w);
+            text_at(ui, pos2(x, rect.top() + 21.0), &artists, theme::regular(11.5), theme::text_dim(), w);
+            if resp.clicked() {
+                jump = Some(i);
+            }
+        }
+    });
+    if let Some(i) = jump {
+        app.actions.push(Action::QueueJump(i));
+    }
 }
 
 /// What's on the play button, `k` times the strip's size: play, pause or a spinner.
@@ -1927,7 +2104,8 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
         app.mini.pill_lyric_h = 0.0;
         // Keep the songwriters and Unison credit: the renderer appends them after the
         // last line, and the lyrics must carry their attribution here too.
-        app.mini.pill_lyric_lines = Some(romanized(lyrics, &roman));
+        let (lines, flags) = romanized(lyrics, &roman);
+        (app.mini.pill_lyric_lines, app.mini.pill_lyric_romanized) = (Some(lines), flags);
     }
     let full = app.mini.pill_lyric_lines.as_ref().expect("the pill's lyrics were cached above");
     let target_h = if app.mini.pill_lyric_h > 0.0 { (app.mini.pill_lyric_h + 12.0).min(area.height()) } else { area.height() };
@@ -1941,6 +2119,7 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
         key,
         roman: Vec::new(),
         trans: Vec::new(),
+        romanized: &app.mini.pill_lyric_romanized,
         t,
         playing,
         now,
@@ -1980,10 +2159,12 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
 
 /// The lyrics with each line's romanization sung in its place: its own timing when it
 /// has one, else its words spread over the line's time (a line sung word by word) or
-/// swept across the line.
-fn romanized(lyrics: &crate::lyrics::Lyrics, roman: &[Option<super::karaoke::Roman<'_>>]) -> crate::lyrics::Lyrics {
+/// swept across the line. With it, which lines were swapped, to keep those in the app
+/// font rather than the lyrics font.
+fn romanized(lyrics: &crate::lyrics::Lyrics, roman: &[Option<super::karaoke::Roman<'_>>]) -> (crate::lyrics::Lyrics, Vec<bool>) {
     let mut out = lyrics.clone();
-    for (line, r) in out.lines.iter_mut().zip(roman) {
+    let mut swapped = vec![false; out.lines.len()];
+    for ((line, r), swapped) in out.lines.iter_mut().zip(roman).zip(&mut swapped) {
         match r {
             Some(super::karaoke::Roman::Timed(parts, text)) => (line.text, line.parts) = ((*text).to_owned(), parts.to_vec()),
             // A blank romanization keeps the lyric it would replace.
@@ -1993,10 +2174,11 @@ fn romanized(lyrics: &crate::lyrics::Lyrics, roman: &[Option<super::karaoke::Rom
                 let parts = if line.parts.is_empty() { Vec::new() } else { spread(text, line.start, line.dur) };
                 (line.text, line.parts) = ((*text).to_owned(), parts);
             }
-            Some(super::karaoke::Roman::Text(_)) | None => {}
+            Some(super::karaoke::Roman::Text(_)) | None => continue,
         }
+        *swapped = true;
     }
-    out
+    (out, swapped)
 }
 
 /// `text`'s words as parts sharing `dur` from `start` by their length. Spaces take no
@@ -2087,6 +2269,7 @@ fn card_lyrics(app: &mut App, ui: &mut Ui, area: Rect, open: f32, now: f64) {
         key,
         roman,
         trans: Vec::new(),
+        romanized: &[],
         t,
         playing,
         now,
@@ -2792,10 +2975,12 @@ mod tests {
             Line { start: 2000, dur: 800, text: "hello".into(), parts: vec![part(2000, "hello")], ..Default::default() },
         ];
         let lyrics = Lyrics { lines, sync: Sync::Word, provider: Provider::BLyricsRich, language: None, songwriters: vec![], unison: None };
-        let extras = crate::translate::Extras { roman: vec![None, Some("ai tai".into()), Some("hello".into())], trans: vec![] };
+        let extras = crate::translate::Extras { roman: vec![None, Some("ai tai".into()), Some("hello".into())], trans: vec![], lines_hash: 0 };
         let extras = ("v".to_owned(), Provider::BLyricsRich.key().to_owned(), "en".to_owned(), extras);
         let (roman, _) = super::super::nowplaying::decorations(true, false, "en", Some(&extras), "v", &lyrics);
-        let out = romanized(&lyrics, &roman);
+        let (out, swapped) = romanized(&lyrics, &roman);
+        // Those lines keep the app font, not the lyrics font.
+        assert_eq!(swapped, [true, true, false]);
         assert_eq!(out.lines[0].text, "kimi ni");
         assert_eq!(out.lines[0].parts, lyrics.lines[0].timed_roman);
         assert_eq!(out.lines[1].text, "ai tai");
@@ -2805,7 +2990,9 @@ mod tests {
         assert_eq!(out.lines[2], lyrics.lines[2]);
         // Switched off, the pill sings the lyrics as they are.
         let (roman, _) = super::super::nowplaying::decorations(false, false, "en", Some(&extras), "v", &lyrics);
-        assert_eq!(romanized(&lyrics, &roman).lines, lyrics.lines);
+        let (out, swapped) = romanized(&lyrics, &roman);
+        assert_eq!(out.lines, lyrics.lines);
+        assert_eq!(swapped, [false, false, false]);
     }
 
     #[test]
@@ -2926,6 +3113,188 @@ mod tests {
         let p = Place { x: 5.0, y: 6.0, w: 2000.0, h: 300.0, scale: 1.25, zoom: 1.0 };
         assert_eq!(clamp_size(p), Place { w: MAX_W, h: SIZE.y, ..p });
         assert_eq!(clamp_size(Place { w: 10.0, ..p }).w, MIN_W);
+    }
+
+    /// The Up next list grows the strip's window and its limits, and switching modes
+    /// closes it, so the strip opens at its usual height next time.
+    #[test]
+    fn up_next_grows_the_strip_and_switching_modes_closes_it() {
+        let ctx = egui::Context::default();
+        let mut mini = Mini::load(|_: &str| None);
+        let heights = |mini: &mut Mini, on: bool| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| mini.set_up_next(ui.ctx(), on));
+            out.textures_delta.clear();
+            out.viewport_output
+                .values()
+                .flat_map(|v| &v.commands)
+                .filter_map(|c| match c {
+                    ViewportCommand::MinInnerSize(s) | ViewportCommand::MaxInnerSize(s) | ViewportCommand::InnerSize(s) => Some(s.y),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(heights(&mut mini, true), [SIZE.y + UP_NEXT_H; 3]);
+        assert_eq!(heights(&mut mini, false), [SIZE.y; 3]);
+        mini.set_up_next(&ctx, true);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| mini.toggle(ui.ctx(), 0.0, false));
+        assert!(!mini.up_next);
+    }
+
+    /// A frame's input with the window at `outer` (points, the scale 1) and its inside
+    /// `inner` big.
+    fn at(outer: Rect, inner: Vec2) -> egui::RawInput {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, inner)), ..Default::default() };
+        let info = egui::ViewportInfo {
+            outer_rect: Some(outer),
+            inner_rect: Some(Rect::from_min_size(outer.min, inner)),
+            native_pixels_per_point: Some(1.0),
+            ..Default::default()
+        };
+        raw.viewports.insert(egui::ViewportId::ROOT, info);
+        raw
+    }
+
+    fn moves(out: &egui::FullOutput) -> Vec<Pos2> {
+        out.viewport_output
+            .values()
+            .flat_map(|v| &v.commands)
+            .filter_map(|c| match c {
+                ViewportCommand::OuterPosition(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn up_next_moves_up_only_as_far_as_the_list_needs() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1040.0));
+        // In the corner, 16 above the taskbar: up by the list's height less those 16.
+        let corner = Rect::from_min_size(pos2(1504.0, 912.0), SIZE);
+        assert_eq!(lift_for(corner, UP_NEXT_H, area), UP_NEXT_H - 16.0);
+        // With room below: not at all.
+        assert_eq!(lift_for(corner.translate(vec2(0.0, -500.0)), UP_NEXT_H, area), 0.0);
+        // On a short screen: never past its top.
+        let short = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 300.0));
+        assert_eq!(lift_for(Rect::from_min_size(pos2(0.0, 150.0), SIZE), UP_NEXT_H, short), 150.0);
+        // Already partly under the taskbar (moved there by hand): back above it.
+        assert_eq!(lift_for(corner.translate(vec2(0.0, 40.0)), UP_NEXT_H, area), UP_NEXT_H + 24.0);
+    }
+
+    /// Opened by the taskbar, the list moves the window up; closing it moves it back down,
+    /// unless it was moved meanwhile, and the place kept is the one from before.
+    #[test]
+    fn up_next_by_the_taskbar_moves_back_unless_dragged() {
+        let ctx = egui::Context::default();
+        let corner = Rect::from_min_size(pos2(1504.0, 912.0), SIZE);
+        let lift = UP_NEXT_H - 16.0;
+        let lifted = corner.translate(vec2(0.0, -lift));
+        let open = |mini: &mut Mini, outer: Rect, on: bool| {
+            let inner = outer.size();
+            let mut out = ctx.run_ui(at(outer, inner), |ui| mini.set_up_next(ui.ctx(), on));
+            out.textures_delta.clear();
+            moves(&out)
+        };
+        let mut mini = Mini::load(|_: &str| None);
+        mini.work_area = Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1040.0)));
+        assert_eq!(open(&mut mini, corner, true), [lifted.min]);
+        assert_eq!(mini.up_next_lift, Some((lift, lifted.min)));
+        // Saved meanwhile, it's the place from before the list opened.
+        let grown = Rect::from_min_size(lifted.min, SIZE + vec2(0.0, UP_NEXT_H));
+        let _ = ctx.run_ui(at(grown, grown.size()), |ui| {
+            let p = Place { x: lifted.min.x, y: lifted.min.y, w: SIZE.x, h: SIZE.y, scale: 1.0, zoom: 1.0 };
+            assert_eq!(mini.unlifted(ui.ctx(), p).y, corner.min.y);
+        });
+        assert_eq!(open(&mut mini, grown, false), [corner.min]);
+        assert_eq!(mini.up_next_lift, None);
+
+        // Dragged while open: it stays where it was put, and that's its place.
+        assert_eq!(open(&mut mini, corner, true), [lifted.min]);
+        let dragged = Rect::from_min_size(pos2(800.0, 400.0), grown.size());
+        let _ = ctx.run_ui(at(dragged, dragged.size()), |ui| {
+            let p = Place { x: 800.0, y: 400.0, w: SIZE.x, h: SIZE.y, scale: 1.0, zoom: 1.0 };
+            assert_eq!(mini.unlifted(ui.ctx(), p), p);
+        });
+        assert_eq!(open(&mut mini, dragged, false), []);
+        assert_eq!(mini.up_next_lift, None);
+
+        // With room below, it never moves.
+        let high = corner.translate(vec2(0.0, -500.0));
+        assert_eq!(open(&mut mini, high, true), []);
+        assert_eq!(open(&mut mini, Rect::from_min_size(high.min, grown.size()), false), []);
+    }
+
+    /// A zoom (or another monitor's scale) asks for the strip's size again: with the list
+    /// while it's open. Its saved place keeps the strip's own height all the same.
+    #[test]
+    fn a_zoom_keeps_the_open_list_and_its_height_is_never_saved() {
+        struct Store(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Store {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.to_owned(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        let ctx = egui::Context::default();
+        let mut mini = Mini::load(|_: &str| None);
+        let tall = SIZE.y + UP_NEXT_H;
+        (mini.on, mini.up_next) = (true, true);
+        mini.place = Some(Place { x: 100.0, y: 100.0, w: SIZE.x, h: SIZE.y, scale: 1.0, zoom: 1.0 });
+        // Its limits were last sent at another scale.
+        mini.limits_scale = Some(2.0);
+        let outer = Rect::from_min_size(pos2(100.0, 100.0), vec2(SIZE.x, tall));
+        let mut out = ctx.run_ui(at(outer, outer.size()), |ui| mini.tick(ui.ctx(), 0.0, false));
+        out.textures_delta.clear();
+        let heights: Vec<f32> = out
+            .viewport_output
+            .values()
+            .flat_map(|v| &v.commands)
+            .filter_map(|c| match c {
+                ViewportCommand::MinInnerSize(s) | ViewportCommand::MaxInnerSize(s) | ViewportCommand::InnerSize(s) => Some(s.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heights, [tall; 3]);
+        assert_eq!(mini.place.map(|p| p.h), Some(SIZE.y));
+        let mut store = Store(Default::default());
+        mini.save(&mut store);
+        let saved: Place = serde_json::from_str(&store.0["mini_window"]).unwrap();
+        assert_eq!(saved.h, SIZE.y);
+        // Closed, the strip's own height again.
+        assert_eq!(mini.strip_h(), tall);
+        mini.up_next = false;
+        assert_eq!(mini.strip_h(), SIZE.y);
+    }
+
+    /// The list starts at the top again for another song, and for a queue replaced or
+    /// reshuffled with the same song playing, the empty list's state included.
+    #[test]
+    fn up_next_scrolls_back_up_when_the_queue_changes() {
+        let key = |index: Option<usize>, ids: &[u64]| up_next_key(index, ids.len(), |i| ids.get(i).copied());
+        let queue = [1, 2, 3, 4, 5];
+        assert_eq!(key(Some(1), &queue), key(Some(1), &queue));
+        // The next song.
+        assert_ne!(key(Some(1), &queue), key(Some(2), &queue));
+        // Reshuffled, the same song playing at the same place.
+        assert_ne!(key(Some(1), &queue), key(Some(1), &[1, 2, 5, 3, 4]));
+        // Replaced by another queue as long, the same song at the same place.
+        assert_ne!(key(Some(1), &queue), key(Some(1), &[9, 2, 8, 7, 6]));
+        // Songs added at the end.
+        assert_ne!(key(Some(1), &queue), key(Some(1), &[1, 2, 3, 4, 5, 6]));
+        // On the last song the list is empty, and a song joining after it still counts.
+        assert_ne!(key(Some(4), &queue), key(Some(4), &[1, 2, 3, 4, 5, 6]));
+        // Two songs in the middle swapped: first, next and last stay the same.
+        assert_ne!(key(Some(0), &[1, 2, 3, 4, 5, 6]), key(Some(0), &[1, 2, 4, 3, 5, 6]));
+        // One song in the middle replaced by another.
+        assert_ne!(key(Some(0), &[1, 2, 3, 4, 5, 6]), key(Some(0), &[1, 2, 3, 9, 5, 6]));
+        // Songs already played don't count.
+        assert_eq!(key(Some(2), &[1, 2, 3, 4, 5]), key(Some(2), &[2, 1, 3, 4, 5]));
+        assert_ne!(key(None, &[]), key(None, &[1]));
     }
 
     #[test]

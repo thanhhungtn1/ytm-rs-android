@@ -381,6 +381,8 @@ impl App {
                     Target::Playlist(id) if self.lists.edits.pending(id) => Some(id.clone()),
                     _ => None,
                 }).collect();
+                // One made here that it doesn't list yet stays in.
+                super::collections::keep_made(&mut l.playlists, &mut self.made_playlists);
                 // One deleted here, waiting on its Undo, stays out.
                 l.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if self.deleting_soon(p)));
                 super::saved::albums_in(l.albums.iter().filter_map(|c| match &c.target {
@@ -453,9 +455,11 @@ impl App {
                     _ => crate::tr!("status-upload-partial", count = done, details = failed.join(", ")),
                 });
             }
-            Resp::Lyrics { video_id, lyrics } => {
+            Resp::Lyrics { video_id, lyrics, custom, edit } => {
                 self.lyrics_ask.got(&video_id);
-                if self.playing_id() == Some(video_id.as_str()) {
+                // A look already on its way when custom lyrics were saved or reset comes
+                // back from before: it must not replace what the user picked or reset.
+                if self.playing_id() == Some(video_id.as_str()) && self.lyric_edits.current(&video_id, edit) {
                     let available = self.lyric_prefs.available(&lyrics);
                     let shown = self.lyric_prefs.choose(&video_id, &lyrics);
                     let missing: Vec<&str> = self.lyric_prefs.order.iter().filter(|(p, on)| *on && !available.contains(p)).map(|(p, _)| p.key()).collect();
@@ -468,7 +472,35 @@ impl App {
                         missing.join(", ")
                     );
                     self.lyrics = Some((video_id, lyrics));
+                    self.lyrics_custom = custom;
                 }
+            }
+            Resp::ManualLyricsSearch { video_id, generation, results } => {
+                if let Some(Dialog::ManualLyrics(d)) = &mut self.dialog
+                    && d.video_id == video_id
+                    && d.generation == generation
+                {
+                    d.searching = false;
+                    d.results = Some(results);
+                }
+            }
+            Resp::CustomLyricsSaved { video_id, lyrics, edit } => {
+                // A reset or save made after this one stands.
+                if !self.lyric_edits.current(&video_id, edit) {
+                    return;
+                }
+                if self.playing_id() == Some(video_id.as_str()) {
+                    self.lyrics = Some((video_id, lyrics));
+                    self.lyrics_custom = true;
+                    self.lyrics_extras = None;
+                    // The picked lyrics may share a source key with what was shown before,
+                    // so the ask has to be forgotten for them to be asked for again, and an
+                    // answer still on its way for the old ones must not land on these.
+                    self.extras_asked = None;
+                    self.lyrics_extras_gen += 1;
+                    self.lyric_view.reset();
+                }
+                self.toast(crate::tr!("toast-lyrics-saved"));
             }
             Resp::UnisonCredit { video_id, credits } => {
                 if let Some((id, set)) = &mut self.lyrics
@@ -494,8 +526,10 @@ impl App {
                     self.segments = Some((video_id, segments));
                 }
             }
-            Resp::LyricsExtras { video_id, source, target, extras } => {
-                if self.playing_id() == Some(video_id.as_str()) {
+            Resp::LyricsExtras { video_id, source, target, extras, generation } => {
+                // The lyrics may have been picked anew (or reset) while this was on its
+                // way, so an answer about the ones shown before is dropped.
+                if self.playing_id() == Some(video_id.as_str()) && generation == self.lyrics_extras_gen {
                     self.lyrics_extras = Some((video_id, source, target, extras));
                 }
             }
@@ -701,7 +735,16 @@ impl App {
                 self.on_liked_many(video_ids, failed, like);
                 self.other_half_unliked(others);
             }
-            Resp::PlaylistCreated { id, songs } => {
+            Resp::PlaylistCreated { id, title, songs } => {
+                // In the sidebar and Add to playlist at once: the library asked for below
+                // can come back without it.
+                let card = crate::model::Card { title, subtitle: String::new(), thumbs: Vec::new(), target: Target::Playlist(id.clone()), round: false, links: Vec::new(), album: None };
+                self.made_playlists.push((card, std::time::Instant::now()));
+                let mut made = std::mem::take(&mut self.made_playlists);
+                if let Some(cards) = self.playlist_cards() {
+                    super::collections::keep_made(cards, &mut made);
+                }
+                self.made_playlists = made;
                 self.request_library();
                 self.toast(match songs {
                     0 => crate::tr!("status-playlist-created").to_owned(),
