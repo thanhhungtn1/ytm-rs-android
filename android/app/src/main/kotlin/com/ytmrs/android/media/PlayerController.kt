@@ -11,6 +11,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
@@ -32,7 +33,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import uniffi.ytm_android_ffi.FfiArtResult
+import uniffi.ytm_android_ffi.FfiLyricsLine
 import uniffi.ytm_android_ffi.FfiLyricsResult
 import uniffi.ytm_android_ffi.FfiLyricsSourceResult
 import uniffi.ytm_android_ffi.FfiMusicVideo
@@ -76,6 +81,16 @@ data class PlaybackState(
     val lyrics: FfiLyricsResult? = null,
     val lyricsLoading: Boolean = false,
     val error: String? = null,
+    /** The account's rating of the current song, once read (`null` until then). */
+    val rating: FfiSongRating? = null,
+    /** Animated-cover clip URL for the current song (Apple Music), when found. */
+    val canvasClipUrl: String? = null,
+    /** Sleep timer: epoch ms it pauses at (0 = off). */
+    val sleepTimerEndsAtMs: Long = 0L,
+    /** Sleep timer armed to pause at the end of the current song. */
+    val sleepAtSongEnd: Boolean = false,
+    /** This queue slot was downloaded for offline playback. */
+    val downloaded: Boolean = false,
 ) {
     val currentTrack: FfiTrack?
         get() = queue.getOrNull(currentIndex)
@@ -150,6 +165,18 @@ class PlayerController private constructor(
     private var queuedNextIndex: Int? = null
     private var queuedNextSourceMode: MediaSourceMode = MediaSourceMode.Song
     private var queuedNextVideoStream: FfiResolvedVideoStream? = null
+
+    // ---- parity pass: reporting, ratings extras, sound, lyrics extras ----
+    private var reportJob: Job? = null
+    private var sleepJob: Job? = null
+    private var transitionsSinceRadio: Int = 0
+    private var scrobbledThisTrack: Boolean = false
+    private var sponsorSegments: List<uniffi.ytm_android_ffi.FfiSegment> = emptyList()
+    /** Volume multipliers the controller owns: fade-on-pause/skip × normalization cuts × EQ headroom. */
+    @Volatile private var fadeFactor: Float = 1f
+    @Volatile private var normDownFactor: Float = 1f
+    @Volatile private var eqPreGainFactor: Float = 1f
+    private var resumeSnapshotJob: Job? = null
 
     private val transportBridge = object : PlaybackService.TransportBridge {
         override fun onSkipNext() = skipNext()
@@ -253,11 +280,15 @@ class PlayerController private constructor(
                     lyrics = null,
                     lyricsLoading = true,
                     error = null,
+                    rating = null,
+                    canvasClipUrl = null,
                 )
             }
             _positionMs.value = 0L
+            applyLoudness(cachedAudio?.loudnessDb ?: nextVideoStream?.loudnessDb)
 
             launchArtAndLyrics(generation, nextTrack)
+            onTrackStarted(generation, nextTrack, nextMode)
             scheduleNextTrackPrequeue(generation)
         }
 
@@ -360,6 +391,9 @@ class PlayerController private constructor(
                         mc.addListener(playerListener)
                         applyVideoTrackConstraints(mc, _state.value.preferredVideoQuality)
                         syncPlayerRepeatMode(mc, _state.value.repeatMode)
+                        applySpeedEffects()
+                        sendSoundCommand()
+                        applyVolume()
                         _state.update {
                             it.copy(
                                 isPlaying = mc.isPlaying,
@@ -621,11 +655,15 @@ class PlayerController private constructor(
             startTrackAt(_state.value.currentIndex)
         } else {
             mc.play()
+            if (repository.sessionStore.getFadeWhenPausing() && fadeFactor < 1f) {
+                scope.launch { rampFadeTo(1f, 200) }
+            }
         }
     }
 
     fun pause() {
-        controller?.pause()
+        fadePause()
+        saveResumeSnapshotSoon()
     }
 
     fun togglePlayPause() {
@@ -641,6 +679,7 @@ class PlayerController private constructor(
         val clamped = positionMs.coerceAtLeast(0L)
         controller?.seekTo(clamped)
         _positionMs.value = clamped
+        saveResumeSnapshotSoon()
     }
 
     fun seekBy(deltaMs: Long) {
@@ -649,6 +688,18 @@ class PlayerController private constructor(
     }
 
     fun skipNext() {
+        if (repository.sessionStore.getFadeWhenPausing() && _state.value.isPlaying) {
+            scope.launch {
+                rampFadeTo(0f, 180)
+                skipNextNow()
+                rampFadeTo(1f, 250)
+            }
+        } else {
+            skipNextNow()
+        }
+    }
+
+    private fun skipNextNow() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
         if (cur.shuffle && cur.queue.size > 1) {
@@ -666,6 +717,7 @@ class PlayerController private constructor(
             _state.update { it.copy(currentIndex = 0) }
             startTrackAt(0)
         } else {
+            if (!repository.sessionStore.getAutoplay()) return
             val seed = cur.currentTrack ?: return
             if (radioJob?.isActive == true) return
             _state.update { it.copy(isBuffering = true) }
@@ -688,6 +740,18 @@ class PlayerController private constructor(
     }
 
     fun skipPrevious() {
+        if (repository.sessionStore.getFadeWhenPausing() && _state.value.isPlaying) {
+            scope.launch {
+                rampFadeTo(0f, 180)
+                skipPreviousNow()
+                rampFadeTo(1f, 250)
+            }
+        } else {
+            skipPreviousNow()
+        }
+    }
+
+    private fun skipPreviousNow() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
         val pos = controller?.currentPosition ?: _positionMs.value
@@ -716,7 +780,17 @@ class PlayerController private constructor(
     }
 
     fun toggleShuffle() {
-        _state.update { it.copy(shuffle = !it.shuffle) }
+        val turningOn = !_state.value.shuffle
+        if (!turningOn) transitionsSinceRadio = 0
+        _state.update { it.copy(shuffle = turningOn) }
+        refreshPrequeuedNextTrack()
+    }
+
+    /** Smart shuffle (desktop): while shuffling, a song like the playing one is mixed
+     *  in after every three transitions instead of at the queue's end. */
+    fun setSmartShuffle(on: Boolean) {
+        repository.sessionStore.setSmartShuffle(on)
+        transitionsSinceRadio = 0
         refreshPrequeuedNextTrack()
     }
 
@@ -831,13 +905,524 @@ class PlayerController private constructor(
     private suspend fun fetchLyricsIntoState(generation: Long, track: FfiTrack) {
         val res = repository.fetchLyrics(track)
         if (generation == playGeneration) {
+            // A per-song source pin (Settings › Lyrics sources) wins over the default pick.
+            val fetched = res.getOrNull()
+            val pinned = fetched?.let { applyLyricsPin(it, track.id) } ?: fetched
             _state.update {
                 it.copy(
-                    lyrics = res.getOrNull(),
+                    lyrics = pinned,
                     lyricsLoading = false,
                 )
             }
+            if (pinned != null) maybeApplyLyricsExtras(generation, track, pinned)
         }
+    }
+
+    /** The pinned source's lyrics as the shown result, or the fetched set unchanged. */
+    private fun applyLyricsPin(lyrics: FfiLyricsResult, videoId: String): FfiLyricsResult {
+        val pinKey = repository.sessionStore.getLyricsPins()[videoId] ?: return lyrics
+        val source = lyrics.sources.firstOrNull { it.providerKey == pinKey } ?: return lyrics
+        if (source.providerKey == lyrics.providerKey) return lyrics
+        return lyricsFromSource(lyrics, source)
+    }
+
+    private fun lyricsFromSource(current: FfiLyricsResult, source: uniffi.ytm_android_ffi.FfiLyricsSourceResult): FfiLyricsResult =
+        current.copy(
+            sourceName = source.sourceName,
+            syncKind = source.syncKind,
+            lines = source.lines,
+            providerKey = source.providerKey,
+            // Picking another source is a view choice, not a save: only the saved
+            // custom set itself still counts as the listener's own lyrics.
+            custom = current.custom && source.providerKey == current.providerKey,
+        )
+
+    /** Show a different source for this song (and pin it there, desktop lyric_prefs). */
+    fun selectLyricsSource(providerKey: String) {
+        val track = _state.value.currentTrack ?: return
+        val current = _state.value.lyrics ?: return
+        val source = current.sources.firstOrNull { it.providerKey == providerKey } ?: return
+        if (providerKey == current.providerKey) return
+        repository.sessionStore.setLyricsPin(track.id, providerKey)
+        val picked = lyricsFromSource(current, source)
+        _state.update { it.copy(lyrics = picked) }
+        maybeApplyLyricsExtras(playGeneration, track, picked)
+    }
+
+    /** Fill in romanization/translation the chosen source didn't ship (desktop LyricsExtras). */
+    private fun maybeApplyLyricsExtras(generation: Long, track: FfiTrack, lyrics: FfiLyricsResult) {
+        val store = repository.sessionStore
+        if (!store.getLyricsRomanization() && !store.getLyricsTranslation()) return
+        val needsExtras = lyrics.lines.any { line ->
+            !line.instrumental && line.text.isNotBlank() &&
+                ((store.getLyricsRomanization() && line.romanized.isNullOrBlank()) ||
+                    (store.getLyricsTranslation() && line.translated.isNullOrBlank()))
+        }
+        if (!needsExtras) return
+        scope.launch {
+            val extras = repository.fetchLyricsExtras(
+                cacheKey = "${track.id}_${lyrics.providerKey}",
+                lines = lyrics.lines.map { it.text },
+                lang = null,
+                target = store.getLyricsTargetLanguage(),
+            ).getOrNull() ?: return@launch
+            if (generation != playGeneration) return@launch
+            _state.update { state ->
+                val currentLyrics = state.lyrics ?: return@update state
+                if (currentLyrics.providerKey != lyrics.providerKey) return@update state
+                val merged = currentLyrics.lines.mapIndexed { idx, line ->
+                    val extra = extras.getOrNull(idx)
+                    line.copy(
+                        romanized = extra?.roman?.takeIf { it.isNotBlank() } ?: line.romanized,
+                        translated = extra?.trans?.takeIf { it.isNotBlank() } ?: line.translated,
+                    )
+                }
+                state.copy(lyrics = currentLyrics.copy(lines = merged))
+            }
+        }
+    }
+
+    // ---- ratings ----
+
+    fun rateLike(liked: Boolean) {
+        val track = _state.value.currentTrack ?: return
+        scope.launch {
+            repository.rateTrack(track.id, liked).onSuccess {
+                _state.update { it.copy(rating = if (liked) FfiSongRating.LIKE else FfiSongRating.INDIFFERENT) }
+                updateTrackLiked(track.id, liked)
+            }
+        }
+    }
+
+    fun rateDislike() {
+        val track = _state.value.currentTrack ?: return
+        scope.launch {
+            repository.dislikeSong(track.id).onSuccess {
+                _state.update { it.copy(rating = FfiSongRating.DISLIKE) }
+                updateTrackLiked(track.id, false)
+                if (repository.sessionStore.getSkipDisliked()) skipNext()
+            }
+        }
+    }
+
+    fun removeRating() {
+        val track = _state.value.currentTrack ?: return
+        scope.launch {
+            repository.removeSongRating(track.id).onSuccess {
+                _state.update { it.copy(rating = FfiSongRating.INDIFFERENT) }
+                updateTrackLiked(track.id, false)
+            }
+        }
+    }
+
+    /** Heart click (desktop safe-likes: hold to remove when that setting is on). */
+    fun onLikeClicked(): String? {
+        return when (_state.value.rating) {
+            FfiSongRating.LIKE -> {
+                if (repository.sessionStore.getHoldToRemoveLike()) {
+                    "Hold the heart to remove the like"
+                } else {
+                    rateLike(false)
+                    null
+                }
+            }
+            else -> {
+                rateLike(true)
+                null
+            }
+        }
+    }
+
+    fun onDislikeClicked() {
+        if (_state.value.rating == FfiSongRating.DISLIKE) removeRating() else rateDislike()
+    }
+
+    // ---- volume, fades, normalization, EQ/reverb (service-side FX) ----
+
+    private fun applyVolume() {
+        val volume = (fadeFactor * normDownFactor * eqPreGainFactor).coerceIn(0f, 1f)
+        controller?.takeIf { it.isConnected }?.volume = volume
+    }
+
+    private suspend fun rampFadeTo(target: Float, durationMs: Long) {
+        val from = fadeFactor
+        val steps = 8
+        for (i in 1..steps) {
+            fadeFactor = from + (target - from) * i / steps
+            applyVolume()
+            delay(durationMs / steps)
+        }
+        fadeFactor = target
+        applyVolume()
+    }
+
+    /** Normalization for a freshly resolved stream: cuts ride `player.volume`, boosts
+     *  go to the service's LoudnessEnhancer (positive gain has no headroom in volume). */
+    fun applyLoudness(loudnessDb: Float?) {
+        val mode = repository.sessionStore.getNormalization()
+        if (mode == "off" || loudnessDb == null) {
+            normDownFactor = 1f
+            applyVolume()
+            sendSoundCommand(0f)
+            return
+        }
+        val gainDb = repository.normalizationGainDb(loudnessDb, mode == "quiet")
+        normDownFactor = if (gainDb < 0f) Math.pow(10.0, gainDb / 20.0).toFloat() else 1f
+        applyVolume()
+        sendSoundCommand(if (gainDb > 0f) gainDb else 0f)
+    }
+
+    /** Tell the service its audio-session effects: normalization boost, EQ, reverb. */
+    fun sendSoundCommand(normBoostDb: Float = lastNormBoostDb) {
+        lastNormBoostDb = normBoostDb
+        val mc = controller?.takeIf { it.isConnected } ?: return
+        val store = repository.sessionStore
+        val bundle = Bundle().apply {
+            putFloat(PlaybackService.KEY_NORM_BOOST_DB, normBoostDb)
+            putBoolean(PlaybackService.KEY_EQ_ENABLED, store.getEqEnabled())
+            putString(PlaybackService.KEY_EQ_PRESET, store.getEqPreset())
+            putString(PlaybackService.KEY_REVERB_PRESET, store.getReverbPreset())
+        }
+        runCatching { mc.sendCustomCommand(PlaybackService.APPLY_SOUND_COMMAND, bundle) }
+        // EQ headroom: turn down by the preset's largest boost, as desktop's limiter side.
+        val maxBoost = if (store.getEqEnabled()) SoundPresets.gainsFor(store.getEqPreset()).maxOrNull() ?: 0f else 0f
+        eqPreGainFactor = if (maxBoost > 0f) Math.pow(10.0, -maxBoost / 20.0).toFloat() else 1f
+        applyVolume()
+    }
+
+    @Volatile private var lastNormBoostDb: Float = 0f
+
+    /** Speed, keep-pitch and transpose (desktop Settings › Speed and effects). */
+    fun applySpeedEffects() {
+        val mc = controller?.takeIf { it.isConnected } ?: return
+        val store = repository.sessionStore
+        val speed = store.getPlaybackSpeedPercent().coerceIn(25, 400) / 100f
+        val transposeFactor = Math.pow(2.0, store.getTransposeSemitones() / 12.0).toFloat()
+        val pitch = (if (store.getKeepPitch()) 1f else speed) * transposeFactor
+        runCatching { mc.setPlaybackParameters(PlaybackParameters(speed, pitch)) }
+    }
+
+    fun setSpeedPercent(percent: Int) {
+        repository.sessionStore.setPlaybackSpeedPercent(percent)
+        applySpeedEffects()
+    }
+
+    fun setKeepPitch(on: Boolean) {
+        repository.sessionStore.setKeepPitch(on)
+        applySpeedEffects()
+    }
+
+    fun setTransposeSemitones(semitones: Int) {
+        repository.sessionStore.setTransposeSemitones(semitones.coerceIn(-12, 12))
+        applySpeedEffects()
+    }
+
+    // ---- sleep timer ----
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            _state.update { it.copy(sleepAtSongEnd = false, sleepTimerEndsAtMs = 0L) }
+            return
+        }
+        val endsAt = System.currentTimeMillis() + minutes * 60_000L
+        _state.update { it.copy(sleepTimerEndsAtMs = endsAt, sleepAtSongEnd = false) }
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            _state.update { it.copy(sleepTimerEndsAtMs = 0L) }
+            fadePause()
+        }
+    }
+
+    fun setSleepAtSongEnd(on: Boolean) {
+        if (on) sleepJob?.cancel()
+        _state.update { it.copy(sleepAtSongEnd = on, sleepTimerEndsAtMs = if (on) 0L else it.sleepTimerEndsAtMs) }
+    }
+
+    fun clearSleepTimer() = setSleepTimerMinutes(0).also { setSleepAtSongEnd(false) }
+
+    private fun fadePause() {
+        val mc = controller?.takeIf { it.isConnected } ?: return
+        if (!repository.sessionStore.getFadeWhenPausing()) {
+            mc.pause()
+            return
+        }
+        scope.launch {
+            rampFadeTo(0f, 200)
+            mc.pause()
+            rampFadeTo(1f, 10)
+        }
+    }
+
+    // ---- per-track start: reporting, segments, canvas, scrobble state ----
+
+    private fun onTrackStarted(generation: Long, track: FfiTrack, sourceMode: MediaSourceMode) {
+        transitionsSinceRadio++
+        scrobbledThisTrack = false
+        sponsorSegments = emptyList()
+        normDownFactor = 1f
+        lastNormBoostDb = 0f
+        sendSoundCommand(0f)
+        applyVolume()
+        reportJob?.cancel()
+        reportJob = scope.launch {
+            repository.beginPlayReport(track.id)
+            while (isActive && generation == playGeneration) {
+                delay(1000L)
+                val mc = controller?.takeIf { it.isConnected } ?: continue
+                val posMs = mc.currentPosition.coerceAtLeast(0L)
+                repository.reportWatchtimeTick(track.id, posMs / 1000.0)
+                tickTrackExtras(posMs)
+            }
+        }
+        if (repository.sessionStore.getAnimatedCovers()) {
+            scope.launch {
+                repository.fetchCanvasClip(track).onSuccess { clip ->
+                    if (generation == playGeneration && clip != null) {
+                        _state.update { it.copy(canvasClipUrl = clip) }
+                    }
+                }
+            }
+        }
+        if (repository.sessionStore.getSkipNonMusic() && sourceMode == MediaSourceMode.Video) {
+            scope.launch {
+                repository.fetchSegments(track.id).onSuccess { segments ->
+                    if (generation == playGeneration) sponsorSegments = segments
+                }
+            }
+        }
+        saveResumeSnapshotSoon()
+    }
+
+    /** Once a second while a track plays: SponsorBlock skips, sleep-at-song-end, scrobble. */
+    private fun tickTrackExtras(posMs: Long) {
+        val state = _state.value
+        val track = state.currentTrack ?: return
+        val durationMs = state.durationMs
+        if (state.sleepAtSongEnd && durationMs > 0 && posMs >= durationMs - 300L) {
+            _state.update { it.copy(sleepAtSongEnd = false) }
+            fadePause()
+            return
+        }
+        if (sponsorSegments.isNotEmpty() && state.isShowingVideo && durationMs > 0) {
+            val posSecs = (posMs - (state.videoCounterpart?.offsetMs ?: 0L)).coerceAtLeast(0L) / 1000.0
+            val seg = sponsorSegments.firstOrNull {
+                posSecs >= it.startSecs && posSecs < it.endSecs &&
+                    repository.segmentFits(it.videoDurationSecs, durationMs / 1000.0)
+            }
+            if (seg != null) {
+                seekTo(((seg.endSecs + 0.25) * 1000).toLong())
+                return
+            }
+        }
+        val token = repository.sessionStore.getListenBrainzToken().trim()
+        if (!scrobbledThisTrack && token.isNotEmpty() && durationMs > 30_000L && posMs * 2 >= durationMs) {
+            scrobbledThisTrack = true
+            scope.launch { scrobbleListenBrainz(token, track, posMs / 1000) }
+        }
+    }
+
+    private suspend fun scrobbleListenBrainz(token: String, track: FfiTrack, listenedSecs: Long) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().put("listen_type", "single").put(
+                    "payload",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "listened_at",
+                            System.currentTimeMillis() / 1000,
+                        ).put(
+                            "track_metadata",
+                            JSONObject()
+                                .put("track_name", track.title)
+                                .put("artist_name", track.artists)
+                                .put("release_name", track.album ?: "")
+                                .put("additional_info", JSONObject().put("listening_from", "ytm-rs-android")),
+                        ),
+                    ),
+                ).toString()
+                val conn = (java.net.URL("https://api.listenbrainz.org/1/submit-listens").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Authorization", "Token $token")
+                    setRequestProperty("Content-Type", "application/json")
+                    doOutput = true
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
+    }
+
+    // ---- queue reorder, resume snapshot, restore ----
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val cur = _state.value
+        if (fromIndex !in cur.queue.indices || toIndex !in cur.queue.indices || fromIndex == toIndex) return
+        val mutable = cur.queue.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val newCurrent = when {
+            cur.currentIndex == fromIndex -> toIndex
+            fromIndex < cur.currentIndex && toIndex >= cur.currentIndex -> cur.currentIndex - 1
+            fromIndex > cur.currentIndex && toIndex <= cur.currentIndex -> cur.currentIndex + 1
+            else -> cur.currentIndex
+        }
+        // The timeline only ever holds the current item (plus the prequeued next):
+        // drop the prequeue and let it rebuild against the new order.
+        queuedNextIndex = null
+        queuedNextVideoStream = null
+        controller?.takeIf { it.isConnected }?.let { mc ->
+            while (mc.mediaItemCount > 1) mc.removeMediaItem(mc.mediaItemCount - 1)
+        }
+        _state.update { it.copy(queue = mutable, currentIndex = newCurrent) }
+        refreshPrequeuedNextTrack()
+        saveResumeSnapshotSoon()
+    }
+
+    private fun trackToJson(t: FfiTrack): JSONObject = JSONObject().apply {
+        put("id", t.id)
+        put("title", t.title)
+        put("artists", t.artists)
+        put("artistsDetail", JSONArray().apply {
+            t.artistsDetail.forEach { link ->
+                put(JSONObject().put("name", link.name).put("id", link.id ?: JSONObject.NULL))
+            }
+        })
+        put("artistId", t.artistId ?: JSONObject.NULL)
+        put("album", t.album ?: JSONObject.NULL)
+        put("albumId", t.albumId ?: JSONObject.NULL)
+        put("durationSecs", t.durationSecs?.toLong() ?: JSONObject.NULL)
+        put("thumbUrl", t.thumbUrl ?: JSONObject.NULL)
+        put("explicit", t.explicit)
+        put("liked", t.liked)
+        put("hasVideo", t.hasVideo)
+        put("musicVideo", t.musicVideo)
+        put("standsFor", t.standsFor ?: JSONObject.NULL)
+    }
+
+    private fun trackFromJson(o: JSONObject): FfiTrack? = runCatching {
+        val detailJson = o.optJSONArray("artistsDetail")
+        val detail = buildList {
+            if (detailJson != null) {
+                for (i in 0 until detailJson.length()) {
+                    val l = detailJson.getJSONObject(i)
+                    add(uniffi.ytm_android_ffi.FfiLink(name = l.optString("name"), id = if (l.isNull("id")) null else l.optString("id").takeIf { it.isNotEmpty() }))
+                }
+            }
+        }
+        FfiTrack(
+            id = o.getString("id"),
+            title = o.optString("title"),
+            artists = o.optString("artists"),
+            artistsDetail = detail,
+            artistId = if (o.isNull("artistId")) null else o.optString("artistId").takeIf { it.isNotEmpty() },
+            album = if (o.isNull("album")) null else o.optString("album"),
+            albumId = if (o.isNull("albumId")) null else o.optString("albumId").takeIf { it.isNotEmpty() },
+            durationSecs = if (o.isNull("durationSecs")) null else o.getLong("durationSecs").toUInt(),
+            thumbUrl = if (o.isNull("thumbUrl")) null else o.optString("thumbUrl").takeIf { it.isNotEmpty() },
+            explicit = o.optBoolean("explicit"),
+            liked = o.optBoolean("liked"),
+            hasVideo = o.optBoolean("hasVideo"),
+            musicVideo = o.optBoolean("musicVideo"),
+            standsFor = if (o.isNull("standsFor")) null else o.optString("standsFor").takeIf { it.isNotEmpty() },
+        )
+    }.getOrNull()
+
+    /** Persist queue + position for Resume on open / after process death (debounced). */
+    fun saveResumeSnapshotSoon() {
+        resumeSnapshotJob?.cancel()
+        resumeSnapshotJob = scope.launch {
+            delay(400L)
+            val state = _state.value
+            if (state.queue.isEmpty() || state.currentIndex < 0) return@launch
+            val pos = controller?.takeIf { it.isConnected }?.currentPosition ?: _positionMs.value
+            val snapshot = JSONObject().apply {
+                put("tracks", JSONArray().apply { state.queue.forEach { put(trackToJson(it)) } })
+                put("index", state.currentIndex)
+                put("positionMs", pos)
+                put("sourceMode", state.sourceMode.name)
+            }
+            repository.sessionStore.setResumeSnapshot(snapshot.toString())
+        }
+    }
+
+    /** Resume on open (saved queue) or pick up the queue from another device: paused. */
+    fun restoreOnOpenIfNeeded() {
+        val store = repository.sessionStore
+        scope.launch {
+            if (store.getResumeOnOpen()) {
+                val snapshot = store.getResumeSnapshot()?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val tracksJson = snapshot?.optJSONArray("tracks")
+                if (snapshot != null && tracksJson != null && tracksJson.length() > 0) {
+                    val tracks = (0 until tracksJson.length()).mapNotNull { trackFromJson(tracksJson.getJSONObject(it)) }
+                    if (tracks.isNotEmpty()) {
+                        val index = snapshot.optInt("index", 0).coerceIn(0, tracks.lastIndex)
+                        val mode = runCatching { MediaSourceMode.valueOf(snapshot.optString("sourceMode", "Song")) }.getOrDefault(MediaSourceMode.Song)
+                        restorePausedQueue(tracks, index, snapshot.optLong("positionMs", 0L), mode)
+                        return@launch
+                    }
+                }
+            }
+            if (store.getPickUpQueue()) {
+                val serverQueue = repository.fetchServerQueue().getOrNull() ?: return@launch
+                if (serverQueue.tracks.isNotEmpty()) {
+                    val index = serverQueue.index.toInt().coerceIn(0, serverQueue.tracks.lastIndex)
+                    restorePausedQueue(serverQueue.tracks, index, 0L, MediaSourceMode.Song)
+                }
+            }
+        }
+    }
+
+    private suspend fun restorePausedQueue(tracks: List<FfiTrack>, index: Int, positionMs: Long, sourceMode: MediaSourceMode) {
+        val generation = ++playGeneration
+        val track = tracks[index]
+        _state.update {
+            it.copy(
+                queue = tracks,
+                currentIndex = index,
+                isBuffering = true,
+                isPlaying = false,
+                durationMs = (track.durationSecs ?: 0u).toLong() * 1000L,
+                sourceMode = sourceMode,
+                activeMediaId = track.id,
+                lyrics = null,
+                lyricsLoading = true,
+                rating = null,
+                canvasClipUrl = null,
+                error = null,
+            )
+        }
+        _positionMs.value = positionMs
+        launchArtAndLyrics(generation, track)
+        val mc = awaitController() ?: return
+        if (generation != playGeneration) return
+        val prepared = if (sourceMode == MediaSourceMode.Video) {
+            resolveVideoCachedOrFetch(track.id, effectiveCapHeight()).fold(
+                onSuccess = { stream ->
+                    registerVideoHeaders(stream)
+                    mc.setMediaItem(buildVideoMediaItem(track.id, track, stream), positionMs)
+                    mc.prepare()
+                    true
+                },
+                onFailure = { false },
+            )
+        } else {
+            false
+        }
+        if (!prepared) {
+            resolveCachedOrFetch(track.id).onSuccess { stream ->
+                if (generation != playGeneration) return@onSuccess
+                StreamHeaders.put(stream.url, stream.userAgent)
+                mc.setMediaItem(buildAudioMediaItem(track.id, track, stream), positionMs)
+                mc.prepare()
+                _state.update { it.copy(durationMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else it.durationMs) }
+            }
+        }
+        // Paused, where it was left: nothing plays until the listener asks.
+        scheduleNextTrackPrequeue(generation)
     }
 
     fun updateTrackLiked(videoId: String, liked: Boolean) {
@@ -944,6 +1529,7 @@ class PlayerController private constructor(
                     res.fold(
                         onSuccess = { stream ->
                             StreamHeaders.put(stream.url, stream.userAgent)
+                            applyLoudness(stream.loudnessDb)
                             val item = buildAudioMediaItem(targetSongId, track, stream)
                             val durMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else cur.durationMs
                             _state.update {
@@ -985,7 +1571,8 @@ class PlayerController private constructor(
             seekTo(0L)
             controller?.play()
         } else {
-            skipNext()
+            // Natural end: no fade-out gap (the prequeue normally owns this anyway).
+            skipNextNow()
         }
     }
 
@@ -1022,6 +1609,8 @@ class PlayerController private constructor(
                 lyrics = null,
                 lyricsLoading = true,
                 error = null,
+                rating = null,
+                canvasClipUrl = null,
             )
         }
         _positionMs.value = 0L
@@ -1029,6 +1618,7 @@ class PlayerController private constructor(
         currentHlsHeights = emptySet()
 
         launchArtAndLyrics(generation, track)
+        onTrackStarted(generation, track, initialMode)
 
         playJob = scope.launch {
             transitionWakeLock.withLock {
@@ -1061,6 +1651,7 @@ class PlayerController private constructor(
                 streamResult.fold(
                     onSuccess = { stream ->
                         StreamHeaders.put(stream.url, stream.userAgent)
+                        applyLoudness(stream.loudnessDb)
                         val item = buildAudioMediaItem(track.id, track, stream)
                         val durMs = if (stream.durationMs > 0uL) stream.durationMs.toLong()
                         else (track.durationSecs ?: 0u).toLong() * 1000L
@@ -1115,6 +1706,7 @@ class PlayerController private constructor(
                 if (repository.sessionStore.getGoogleCookie() != null) {
                     repository.fetchSongRating(track.id).onSuccess { rating ->
                         if (generation == playGeneration && rating != null) {
+                            _state.update { it.copy(rating = rating) }
                             updateTrackLiked(track.id, rating == FfiSongRating.LIKE)
                         }
                     }
@@ -1127,7 +1719,12 @@ class PlayerController private constructor(
                         _state.update { it.copy(videoCounterpart = mv, videoLookupDone = true) }
                     }
                 } else if (track.musicVideo) {
-                    val song = repository.findSongVersion(track).getOrNull()
+                    // Settings › Play songs, not music videos: off plays the video as listed.
+                    val song = if (repository.sessionStore.getSongsNotVideos()) {
+                        repository.findSongVersion(track).getOrNull()
+                    } else {
+                        null
+                    }
                     if (generation == playGeneration) {
                         _state.update { it.copy(songCounterpart = song, videoLookupDone = true) }
                     }
@@ -1164,7 +1761,22 @@ class PlayerController private constructor(
         if (snapshot.repeatMode == RepeatMode.One) return
 
         prefetchJob = scope.launch {
-            val targetIdx: Int = if (snapshot.shuffle && snapshot.queue.size > 1) {
+            val smartDue = snapshot.shuffle && repository.sessionStore.getSmartShuffle() &&
+                transitionsSinceRadio >= 3 && transitionsSinceRadio > 0
+            val targetIdx: Int = if (snapshot.shuffle && snapshot.queue.size > 1 && smartDue) {
+                transitionsSinceRadio = 0
+                val radio = repository.fetchRadio(currentTrack.id).getOrNull().orEmpty()
+                if (generation != playGeneration) return@launch
+                val latest = _state.value
+                val fresh = radio.firstOrNull { r -> latest.queue.none { q -> q.id == r.id } }
+                if (fresh != null) {
+                    val appendedIdx = latest.queue.size
+                    _state.update { it.copy(queue = latest.queue + fresh) }
+                    appendedIdx
+                } else {
+                    latest.queue.indices.filter { it != latest.currentIndex }.random()
+                }
+            } else if (snapshot.shuffle && snapshot.queue.size > 1) {
                 snapshot.queue.indices.filter { it != snapshot.currentIndex }.random()
             } else {
                 val sequentialIdx = decideNextPrequeueIndex(
@@ -1175,6 +1787,7 @@ class PlayerController private constructor(
                 if (sequentialIdx != null) {
                     sequentialIdx
                 } else {
+                    if (!repository.sessionStore.getAutoplay()) return@launch
                     val radio = repository.fetchRadio(currentTrack.id).getOrNull().orEmpty()
                     if (generation != playGeneration) return@launch
                     val latest = _state.value
@@ -1228,6 +1841,7 @@ class PlayerController private constructor(
     private fun buildAudioMediaItem(mediaId: String, track: FfiTrack, stream: FfiResolvedStream): MediaItem =
         MediaItem.Builder()
             .setMediaId(mediaId)
+            .setCustomCacheKey(mediaId)
             .setUri(stream.url)
             .apply {
                 if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -1248,6 +1862,7 @@ class PlayerController private constructor(
         }
         return MediaItem.Builder()
             .setMediaId(mediaId)
+            .setCustomCacheKey(mediaId)
             .setUri(stream.videoUrl)
             .apply {
                 if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -1282,6 +1897,7 @@ class PlayerController private constructor(
         playNow: Boolean,
     ) {
         currentVideoIsHls = stream.isHls
+        applyLoudness(stream.loudnessDb)
         registerVideoHeaders(stream)
         applyVideoTrackConstraints(mc, _state.value.preferredVideoQuality)
         val item = buildVideoMediaItem(mediaId, track, stream)

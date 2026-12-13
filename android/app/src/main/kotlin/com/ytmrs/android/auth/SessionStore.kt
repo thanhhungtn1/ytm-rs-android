@@ -46,6 +46,136 @@ class SessionStore(context: Context) {
         }.apply()
     }
 
+    // ---- Playback & ratings (desktop Settings defaults where they differ) ----
+
+    fun getAutoplay(): Boolean = prefs.getBoolean(KEY_AUTOPLAY, true)
+    fun setAutoplay(v: Boolean) = prefs.edit().putBoolean(KEY_AUTOPLAY, v).apply()
+    fun getSmartShuffle(): Boolean = prefs.getBoolean(KEY_SMART_SHUFFLE, false)
+    fun setSmartShuffle(v: Boolean) = prefs.edit().putBoolean(KEY_SMART_SHUFFLE, v).apply()
+    fun getResumeOnOpen(): Boolean = prefs.getBoolean(KEY_RESUME_ON_OPEN, false)
+    fun setResumeOnOpen(v: Boolean) = prefs.edit().putBoolean(KEY_RESUME_ON_OPEN, v).apply()
+    fun getPickUpQueue(): Boolean = prefs.getBoolean(KEY_PICK_UP_QUEUE, true)
+    fun setPickUpQueue(v: Boolean) = prefs.edit().putBoolean(KEY_PICK_UP_QUEUE, v).apply()
+    fun getKeepScreenOn(): Boolean = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true)
+    fun setKeepScreenOn(v: Boolean) = prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, v).apply()
+    fun getHideExplicit(): Boolean = prefs.getBoolean(KEY_HIDE_EXPLICIT, false)
+    fun setHideExplicit(v: Boolean) = prefs.edit().putBoolean(KEY_HIDE_EXPLICIT, v).apply()
+    fun getShowPodcasts(): Boolean = prefs.getBoolean(KEY_SHOW_PODCASTS, false)
+    fun setShowPodcasts(v: Boolean) = prefs.edit().putBoolean(KEY_SHOW_PODCASTS, v).apply()
+    fun getShowComments(): Boolean = prefs.getBoolean(KEY_SHOW_COMMENTS, false)
+    fun setShowComments(v: Boolean) = prefs.edit().putBoolean(KEY_SHOW_COMMENTS, v).apply()
+    fun getRestrictedMode(): Boolean = prefs.getBoolean(KEY_RESTRICTED_MODE, false)
+    fun setRestrictedMode(v: Boolean) = prefs.edit().putBoolean(KEY_RESTRICTED_MODE, v).apply()
+    fun getSkipNonMusic(): Boolean = prefs.getBoolean(KEY_SKIP_NON_MUSIC, true)
+    fun setSkipNonMusic(v: Boolean) = prefs.edit().putBoolean(KEY_SKIP_NON_MUSIC, v).apply()
+    fun getSongsNotVideos(): Boolean = prefs.getBoolean(KEY_SONGS_NOT_VIDEOS, true)
+    fun setSongsNotVideos(v: Boolean) = prefs.edit().putBoolean(KEY_SONGS_NOT_VIDEOS, v).apply()
+    fun getShowMusicVideos(): Boolean = prefs.getBoolean(KEY_SHOW_MUSIC_VIDEOS, true)
+    fun setShowMusicVideos(v: Boolean) = prefs.edit().putBoolean(KEY_SHOW_MUSIC_VIDEOS, v).apply()
+    fun getAmbientLight(): Boolean = prefs.getBoolean(KEY_AMBIENT_LIGHT, true)
+    fun setAmbientLight(v: Boolean) = prefs.edit().putBoolean(KEY_AMBIENT_LIGHT, v).apply()
+    fun getAnimatedCovers(): Boolean = prefs.getBoolean(KEY_ANIMATED_COVERS, false)
+    fun setAnimatedCovers(v: Boolean) = prefs.edit().putBoolean(KEY_ANIMATED_COVERS, v).apply()
+    fun getHideVideosInSearch(): Boolean = prefs.getBoolean(KEY_HIDE_VIDEOS_SEARCH, false)
+    fun setHideVideosInSearch(v: Boolean) = prefs.edit().putBoolean(KEY_HIDE_VIDEOS_SEARCH, v).apply()
+
+    fun getShowDislikeButton(): Boolean = prefs.getBoolean(KEY_SHOW_DISLIKE_BUTTON, true)
+    fun setShowDislikeButton(v: Boolean) = prefs.edit().putBoolean(KEY_SHOW_DISLIKE_BUTTON, v).apply()
+    fun getRatingIconsInLists(): Boolean = prefs.getBoolean(KEY_RATING_ICONS, false)
+    fun setRatingIconsInLists(v: Boolean) = prefs.edit().putBoolean(KEY_RATING_ICONS, v).apply()
+    fun getDimDisliked(): Boolean = prefs.getBoolean(KEY_DIM_DISLIKED, false)
+    fun setDimDisliked(v: Boolean) = prefs.edit().putBoolean(KEY_DIM_DISLIKED, v).apply()
+    fun getSkipDisliked(): Boolean = prefs.getBoolean(KEY_SKIP_DISLIKED, false)
+    fun setSkipDisliked(v: Boolean) = prefs.edit().putBoolean(KEY_SKIP_DISLIKED, v).apply()
+    fun getHoldToRemoveLike(): Boolean = prefs.getBoolean(KEY_HOLD_TO_REMOVE_LIKE, false)
+    fun setHoldToRemoveLike(v: Boolean) = prefs.edit().putBoolean(KEY_HOLD_TO_REMOVE_LIKE, v).apply()
+
+    fun getNormalization(): String = prefs.getString(KEY_NORMALIZATION, "normal") ?: "normal"
+    fun setNormalization(v: String) = prefs.edit().putString(KEY_NORMALIZATION, v).apply()
+    fun getFadeWhenPausing(): Boolean = prefs.getBoolean(KEY_FADE_PAUSING, false)
+    fun setFadeWhenPausing(v: Boolean) = prefs.edit().putBoolean(KEY_FADE_PAUSING, v).apply()
+    fun getEqEnabled(): Boolean = prefs.getBoolean(KEY_EQ_ENABLED, false)
+    fun setEqEnabled(v: Boolean) = prefs.edit().putBoolean(KEY_EQ_ENABLED, v).apply()
+    fun getEqPreset(): String = prefs.getString(KEY_EQ_PRESET, "flat") ?: "flat"
+    fun setEqPreset(v: String) = prefs.edit().putString(KEY_EQ_PRESET, v).apply()
+    fun getPlaybackSpeedPercent(): Int = prefs.getInt(KEY_SPEED_PERCENT, 100)
+    fun setPlaybackSpeedPercent(v: Int) = prefs.edit().putInt(KEY_SPEED_PERCENT, v).apply()
+    fun getKeepPitch(): Boolean = prefs.getBoolean(KEY_KEEP_PITCH, true)
+    fun setKeepPitch(v: Boolean) = prefs.edit().putBoolean(KEY_KEEP_PITCH, v).apply()
+    fun getTransposeSemitones(): Int = prefs.getInt(KEY_TRANSPOSE, 0)
+    fun setTransposeSemitones(v: Int) = prefs.edit().putInt(KEY_TRANSPOSE, v).apply()
+    fun getReverbPreset(): String = prefs.getString(KEY_REVERB, "off") ?: "off"
+    fun setReverbPreset(v: String) = prefs.edit().putString(KEY_REVERB, v).apply()
+
+    // ---- Lyrics ----
+
+    fun getLyricsRomanization(): Boolean = prefs.getBoolean(KEY_LYRICS_ROMANIZATION, true)
+    fun setLyricsRomanization(v: Boolean) = prefs.edit().putBoolean(KEY_LYRICS_ROMANIZATION, v).apply()
+    fun getLyricsTranslation(): Boolean = prefs.getBoolean(KEY_LYRICS_TRANSLATION, true)
+    fun setLyricsTranslation(v: Boolean) = prefs.edit().putBoolean(KEY_LYRICS_TRANSLATION, v).apply()
+    fun getLyricsTargetLanguage(): String = prefs.getString(KEY_LYRICS_TARGET, "en") ?: "en"
+    fun setLyricsTargetLanguage(v: String) = prefs.edit().putString(KEY_LYRICS_TARGET, v).apply()
+    fun getLyricsOffsetMs(): Int = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
+    fun getLyricsWordTrimMs(): Int = prefs.getInt(KEY_LYRICS_WORD_TRIM_MS, 0)
+    fun getLyricsLineTrimMs(): Int = prefs.getInt(KEY_LYRICS_LINE_TRIM_MS, 0)
+    fun setLyricsOffsets(globalMs: Int, wordMs: Int, lineMs: Int) =
+        prefs.edit().putInt(KEY_LYRICS_OFFSET_MS, globalMs).putInt(KEY_LYRICS_WORD_TRIM_MS, wordMs).putInt(KEY_LYRICS_LINE_TRIM_MS, lineMs).apply()
+    fun getLyricsTextSizePercent(): Int = prefs.getInt(KEY_LYRICS_TEXT_SIZE, 100)
+    fun setLyricsTextSizePercent(v: Int) = prefs.edit().putInt(KEY_LYRICS_TEXT_SIZE, v.coerceIn(50, 200)).apply()
+    fun getLyricsLineWeight(): String = prefs.getString(KEY_LYRICS_LINE_WEIGHT, "theme") ?: "theme"
+    fun setLyricsLineWeight(v: String) = prefs.edit().putString(KEY_LYRICS_LINE_WEIGHT, v).apply()
+    fun getLyricsTranslationSizePercent(): Int = prefs.getInt(KEY_LYRICS_TRANS_SIZE, 100)
+    fun setLyricsTranslationSizePercent(v: Int) = prefs.edit().putInt(KEY_LYRICS_TRANS_SIZE, v.coerceIn(50, 200)).apply()
+    fun getNetEaseLyrics(): Boolean = prefs.getBoolean(KEY_NETEASE_LYRICS, false)
+    fun setNetEaseLyrics(v: Boolean) = prefs.edit().putBoolean(KEY_NETEASE_LYRICS, v).apply()
+    /** Providers switched off in Settings › Lyrics sources, comma-separated keys. */
+    fun getLyricsDisabledProviders(): Set<String> =
+        (prefs.getString(KEY_LYRICS_DISABLED_PROVIDERS, "") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    fun setLyricsDisabledProviders(v: Set<String>) = prefs.edit().putString(KEY_LYRICS_DISABLED_PROVIDERS, v.joinToString(",")).apply()
+    /** Per-song lyrics source pins, as `videoId|providerKey` lines. */
+    fun getLyricsPins(): Map<String, String> =
+        (prefs.getString(KEY_LYRICS_PINS, "") ?: "").lineSequence().mapNotNull { l ->
+            val parts = l.split('|', limit = 2)
+            if (parts.size == 2) parts[0] to parts[1] else null
+        }.toMap()
+    fun setLyricsPin(videoId: String, providerKey: String) {
+        val pins = getLyricsPins().toMutableMap()
+        pins[videoId] = providerKey
+        prefs.edit().putString(KEY_LYRICS_PINS, pins.entries.joinToString("\n") { "${it.key}|${it.value}" }).apply()
+    }
+
+    // ---- Appearance & general ----
+
+    fun getAccentOverride(): String = prefs.getString(KEY_ACCENT_OVERRIDE, "cover") ?: "cover"
+    fun setAccentOverride(v: String) = prefs.edit().putString(KEY_ACCENT_OVERRIDE, v).apply()
+    fun getAppFont(): String = prefs.getString(KEY_APP_FONT, "inter") ?: "inter"
+    fun setAppFont(v: String) = prefs.edit().putString(KEY_APP_FONT, v).apply()
+    fun getStartPage(): String = prefs.getString(KEY_START_PAGE, "home") ?: "home"
+    fun setStartPage(v: String) = prefs.edit().putString(KEY_START_PAGE, v).apply()
+    /** Home shelf titles the listener hid (Settings › Hidden on Home). */
+    fun getHiddenHomeSections(): Set<String> =
+        (prefs.getString(KEY_HIDDEN_HOME, "") ?: "").split('\n').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    fun setHiddenHomeSections(v: Set<String>) = prefs.edit().putString(KEY_HIDDEN_HOME, v.joinToString("\n")).apply()
+    fun getYoutubeLinks(): Boolean = prefs.getBoolean(KEY_YOUTUBE_LINKS, false)
+    fun setYoutubeLinks(v: Boolean) = prefs.edit().putBoolean(KEY_YOUTUBE_LINKS, v).apply()
+    /** Proxy mode (off/system/custom) and custom URL; applied at startup. */
+    fun getProxyMode(): String = prefs.getString(KEY_PROXY_MODE, "off") ?: "off"
+    fun setProxyMode(v: String) = prefs.edit().putString(KEY_PROXY_MODE, v).apply()
+    fun getProxyUrl(): String = prefs.getString(KEY_PROXY_URL, "") ?: ""
+    fun setProxyUrl(v: String) = prefs.edit().putString(KEY_PROXY_URL, v).apply()
+    fun getListenBrainzToken(): String = prefs.getString(KEY_LISTENBRAINZ_TOKEN, "") ?: ""
+    fun setListenBrainzToken(v: String) = prefs.edit().putString(KEY_LISTENBRAINZ_TOKEN, v).apply()
+    fun getDownloadsOnMobileData(): Boolean = prefs.getBoolean(KEY_DOWNLOADS_MOBILE, false)
+    fun setDownloadsOnMobileData(v: Boolean) = prefs.edit().putBoolean(KEY_DOWNLOADS_MOBILE, v).apply()
+
+    /** The resume-on-open snapshot (queue + position as JSON), written by the player. */
+    fun getResumeSnapshot(): String? = prefs.getString(KEY_RESUME_SNAPSHOT, null)
+    fun setResumeSnapshot(v: String?) {
+        prefs.edit().apply {
+            if (v == null) remove(KEY_RESUME_SNAPSHOT) else putString(KEY_RESUME_SNAPSHOT, v)
+        }.apply()
+    }
+
     fun getVideoQuality(): Int = prefs.getInt(KEY_VIDEO_QUALITY, 0)
 
     fun setVideoQuality(height: Int) {
@@ -146,6 +276,56 @@ class SessionStore(context: Context) {
         const val KEY_CONTENT_COUNTRY = "content_country"
         const val KEY_VOICE_SEARCH_LANGUAGE = "voice_search_language"
         const val KEY_LYRICS_FONT = "lyrics_font"
+        const val KEY_AUTOPLAY = "autoplay"
+        const val KEY_SMART_SHUFFLE = "smart_shuffle"
+        const val KEY_RESUME_ON_OPEN = "resume_on_open"
+        const val KEY_PICK_UP_QUEUE = "pick_up_queue"
+        const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        const val KEY_HIDE_EXPLICIT = "hide_explicit"
+        const val KEY_SHOW_PODCASTS = "show_podcasts"
+        const val KEY_SHOW_COMMENTS = "show_comments"
+        const val KEY_RESTRICTED_MODE = "restricted_mode"
+        const val KEY_SKIP_NON_MUSIC = "skip_non_music"
+        const val KEY_SONGS_NOT_VIDEOS = "songs_not_videos"
+        const val KEY_SHOW_MUSIC_VIDEOS = "show_music_videos"
+        const val KEY_AMBIENT_LIGHT = "ambient_light"
+        const val KEY_ANIMATED_COVERS = "animated_covers"
+        const val KEY_HIDE_VIDEOS_SEARCH = "hide_videos_in_search"
+        const val KEY_SHOW_DISLIKE_BUTTON = "ratings_player_button"
+        const val KEY_RATING_ICONS = "ratings_list_icons"
+        const val KEY_DIM_DISLIKED = "ratings_dim_disliked"
+        const val KEY_SKIP_DISLIKED = "ratings_skip_disliked"
+        const val KEY_HOLD_TO_REMOVE_LIKE = "ratings_unlike_hold"
+        const val KEY_NORMALIZATION = "normalization"
+        const val KEY_FADE_PAUSING = "fade_when_pausing"
+        const val KEY_EQ_ENABLED = "eq_enabled"
+        const val KEY_EQ_PRESET = "eq_preset"
+        const val KEY_SPEED_PERCENT = "speed_percent"
+        const val KEY_KEEP_PITCH = "keep_pitch"
+        const val KEY_TRANSPOSE = "transpose_semitones"
+        const val KEY_REVERB = "reverb_preset"
+        const val KEY_LYRICS_ROMANIZATION = "lyric_romanization"
+        const val KEY_LYRICS_TRANSLATION = "lyric_translation"
+        const val KEY_LYRICS_TARGET = "lyric_lang"
+        const val KEY_LYRICS_OFFSET_MS = "lyric_offset_ms"
+        const val KEY_LYRICS_WORD_TRIM_MS = "lyric_word_trim_ms"
+        const val KEY_LYRICS_LINE_TRIM_MS = "lyric_line_trim_ms"
+        const val KEY_LYRICS_TEXT_SIZE = "lyric_text_size"
+        const val KEY_LYRICS_LINE_WEIGHT = "lyric_line_weight"
+        const val KEY_LYRICS_TRANS_SIZE = "lyric_trans_size"
+        const val KEY_NETEASE_LYRICS = "netease_lyrics"
+        const val KEY_LYRICS_DISABLED_PROVIDERS = "lyric_disabled_providers"
+        const val KEY_LYRICS_PINS = "lyric_pins"
+        const val KEY_ACCENT_OVERRIDE = "accent_override"
+        const val KEY_APP_FONT = "app_font"
+        const val KEY_START_PAGE = "start_page"
+        const val KEY_HIDDEN_HOME = "hidden_home_sections"
+        const val KEY_YOUTUBE_LINKS = "youtube_links"
+        const val KEY_PROXY_MODE = "proxy_mode"
+        const val KEY_PROXY_URL = "proxy_url"
+        const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
+        const val KEY_DOWNLOADS_MOBILE = "downloads_on_mobile_data"
+        const val KEY_RESUME_SNAPSHOT = "resume_snapshot"
         const val KEY_RECENT_SEARCHES = "recent_searches"
         const val MAX_RECENT_SEARCHES = 20
 

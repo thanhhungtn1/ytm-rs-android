@@ -413,7 +413,7 @@ private fun ExploreScreenBody(
         if (exp.newReleases.isNotEmpty()) {
             item {
                 ShelfSection(
-                    shelf = FfiShelf("New albums & singles", exp.newReleases, emptyList()),
+                    shelf = FfiShelf("New albums & singles", exp.newReleases, emptyList(), null),
                     playback = playback,
                     accent = accent,
                     cardWidth = cardWidth,
@@ -445,7 +445,7 @@ private fun ExploreScreenBody(
         if (exp.chartsPlaylists.isNotEmpty()) {
             item {
                 ShelfSection(
-                    shelf = FfiShelf("Charts", exp.chartsPlaylists, emptyList()),
+                    shelf = FfiShelf("Charts", exp.chartsPlaylists, emptyList(), null),
                     playback = playback,
                     accent = accent,
                     cardWidth = cardWidth,
@@ -742,7 +742,7 @@ private fun SearchScreenBody(
             if (res.albums.isNotEmpty()) {
                 item {
                     ShelfSection(
-                        FfiShelf("Albums", res.albums, emptyList()),
+                        FfiShelf("Albums", res.albums, emptyList(), null),
                         playback,
                         accent,
                         cardWidth,
@@ -755,7 +755,7 @@ private fun SearchScreenBody(
             if (res.artists.isNotEmpty()) {
                 item {
                     ShelfSection(
-                        FfiShelf("Artists", res.artists, emptyList()),
+                        FfiShelf("Artists", res.artists, emptyList(), null),
                         playback,
                         accent,
                         cardWidth,
@@ -768,7 +768,7 @@ private fun SearchScreenBody(
             if (res.playlists.isNotEmpty()) {
                 item {
                     ShelfSection(
-                        FfiShelf("Playlists", res.playlists, emptyList()),
+                        FfiShelf("Playlists", res.playlists, emptyList(), null),
                         playback,
                         accent,
                         cardWidth,
@@ -1164,7 +1164,7 @@ private fun ArtistScreenBody(
                     )
                     if (counts.isNotEmpty()) {
                         Text(
-                            text = counts.joinToString(" • "),
+                            text = counts.joinToString(" â€¢ "),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -1291,8 +1291,8 @@ private fun SettingsScreenBody(
                 val countryLabel = ui.contentCountryOptions.firstOrNull { it.code == ui.contentCountry }?.label
                     ?: ui.contentCountry
                 val autoText = stringResource(R.string.song_info_auto)
-                val autoLanguageLabel = if (ui.contentLocaleAuto) "$autoText — $languageLabel" else autoText
-                val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText — $countryLabel" else autoText
+                val autoLanguageLabel = if (ui.contentLocaleAuto) "$autoText â€” $languageLabel" else autoText
+                val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText â€” $countryLabel" else autoText
                 SongInfoPickerRow(
                     title = stringResource(R.string.song_info_language_title),
                     subtitle = stringResource(R.string.song_info_language_desc),
@@ -1456,7 +1456,7 @@ private fun SettingsScreenBody(
                 val info = ui.coreInfo
                 Text(
                     text = if (info != null) {
-                        "ytm-rs Android • core v${info.coreVersion} (${info.targetArch})\nTokio: ${info.tokioReady} • Rustls: ${info.rustlsReady}"
+                        "ytm-rs Android â€¢ core v${info.coreVersion} (${info.targetArch})\nTokio: ${info.tokioReady} â€¢ Rustls: ${info.rustlsReady}"
                     } else {
                         "ytm-rs Android"
                     },

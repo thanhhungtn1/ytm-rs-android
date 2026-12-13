@@ -41,9 +41,15 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.CmcdConfiguration
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.text.SubtitleParser
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
 import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -60,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import uniffi.ytm_android_ffi.FfiResolvedStream
 import uniffi.ytm_android_ffi.FfiTrack
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -77,6 +84,10 @@ class PlaybackService : MediaLibraryService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
+    private var loudnessEnhancer: android.media.audiofx.LoudnessEnhancer? = null
+    private var equalizer: android.media.audiofx.Equalizer? = null
+    private var presetReverb: android.media.audiofx.PresetReverb? = null
+    private var fxSessionId: Int = 0
     private var mediaLibrarySession: MediaLibrarySession? = null
     private lateinit var repository: YtmRepository
     private val autoCache = AutoBrowseCache()
@@ -105,6 +116,13 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        // Streams cache by custom cache key (the video id): a replay, or a downloaded
+        // song, plays without resolving again. Misses resolve a fresh URL upstream.
+        val cacheFactory = CacheDataSource.Factory()
+            .setCache(mediaCache(this))
+            .setUpstreamDataSourceFactory(resolvingFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -122,7 +140,7 @@ class PlaybackService : MediaLibraryService() {
 
         val exoPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(
-                MergingAwareMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory), ::resolveStreamBlocking),
+                MergingAwareMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory), ::resolveStreamBlocking),
             )
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -148,6 +166,68 @@ class PlaybackService : MediaLibraryService() {
         )
             .setSessionActivity(sessionActivityIntent)
             .build()
+    }
+
+    /**
+     * Sound settings on the player's audio session: normalization boost (positive part;
+     * cuts ride `player.volume` in the controller), the EQ preset mapped onto the
+     * device's bands by centre frequency, and the reverb preset. Best-effort: some
+     * TVs refuse audio effects, which must never break playback.
+     */
+    private fun applySoundEffects(normBoostDb: Float, eqEnabled: Boolean, eqPreset: String?, reverbPreset: String?) {
+        val exo = player ?: return
+        val sessionId = runCatching { exo.audioSessionId }.getOrDefault(0)
+        if (sessionId == 0) return
+        if (sessionId != fxSessionId) {
+            releaseSoundEffects()
+            fxSessionId = sessionId
+        }
+        try {
+            val enhancer = loudnessEnhancer ?: android.media.audiofx.LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
+            enhancer.setTargetGain((normBoostDb * 100).toInt().coerceIn(0, 3000))
+            enhancer.enabled = normBoostDb > 0.05f
+        } catch (e: Exception) {
+            Log.w(TAG, "loudness enhancer unavailable: ${e.message}")
+        }
+        try {
+            val eq = equalizer ?: android.media.audiofx.Equalizer(0, sessionId).also { equalizer = it }
+            eq.enabled = eqEnabled
+            if (eqEnabled) {
+                val range = eq.bandLevelRange
+                val lo = range[0] / 100f
+                val hi = range[1] / 100f
+                for (band in 0 until eq.numberOfBands.toInt()) {
+                    val freqHz = eq.getCenterFreq(band.toShort()) / 1000
+                    val gainDb = SoundPresets.gainForFreq(eqPreset, freqHz).coerceIn(lo, hi)
+                    eq.setBandLevel(band.toShort(), (gainDb * 100).toInt().toShort())
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "equalizer unavailable: ${e.message}")
+        }
+        try {
+            val rev = presetReverb ?: android.media.audiofx.PresetReverb(0, sessionId).also { presetReverb = it }
+            val preset = when (reverbPreset) {
+                "room" -> android.media.audiofx.PresetReverb.PRESET_SMALLROOM
+                "hall" -> android.media.audiofx.PresetReverb.PRESET_MEDIUMHALL
+                "big-hall" -> android.media.audiofx.PresetReverb.PRESET_LARGEHALL
+                else -> android.media.audiofx.PresetReverb.PRESET_NONE
+            }
+            rev.setPreset(preset.toShort())
+            rev.enabled = preset != android.media.audiofx.PresetReverb.PRESET_NONE
+        } catch (e: Exception) {
+            Log.w(TAG, "reverb unavailable: ${e.message}")
+        }
+    }
+
+    private fun releaseSoundEffects() {
+        listOf(loudnessEnhancer, equalizer, presetReverb).forEach { fx ->
+            runCatching { fx?.enabled = false; fx?.release() }
+        }
+        loudnessEnhancer = null
+        equalizer = null
+        presetReverb = null
+        fxSessionId = 0
     }
 
     private fun dispatchSkipNext() {
@@ -197,6 +277,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         isTrackTransitionInProgress = false
+        releaseSoundEffects()
         serviceScope.cancel()
         currentExoPlayer = null
         mediaLibrarySession?.run {
@@ -209,6 +290,23 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            command: SessionCommand,
+            args: android.os.Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (command == APPLY_SOUND_COMMAND) {
+                val boost = args.getFloat(KEY_NORM_BOOST_DB, 0f)
+                val eqOn = args.getBoolean(KEY_EQ_ENABLED, false)
+                val eqPreset = args.getString(KEY_EQ_PRESET)
+                val reverbPreset = args.getString(KEY_REVERB_PRESET)
+                mainHandler.post { applySoundEffects(boost, eqOn, eqPreset, reverbPreset) }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, command, args)
+        }
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
@@ -739,6 +837,25 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         const val EXTRA_MERGE_AUDIO_URL = "com.ytmrs.android.EXTRA_MERGE_AUDIO_URL"
+
+        /** PlayerController → service: normalization boost, EQ preset, reverb preset. */
+        val APPLY_SOUND_COMMAND: SessionCommand = SessionCommand("ytmrs.APPLY_SOUND", android.os.Bundle.EMPTY)
+        const val KEY_NORM_BOOST_DB = "ytmrs.normBoostDb"
+        const val KEY_EQ_ENABLED = "ytmrs.eqEnabled"
+        const val KEY_EQ_PRESET = "ytmrs.eqPreset"
+        const val KEY_REVERB_PRESET = "ytmrs.reverbPreset"
+
+        /** The one stream cache (playback + downloads share it, keyed by video id). */
+        @Volatile private var sharedCache: SimpleCache? = null
+
+        fun mediaCache(context: android.content.Context): SimpleCache =
+            sharedCache ?: synchronized(this) {
+                sharedCache ?: SimpleCache(
+                    File(context.cacheDir, "media_cache"),
+                    LeastRecentlyUsedCacheEvictor(256L * 1024 * 1024),
+                    StandaloneDatabaseProvider(context.applicationContext),
+                ).also { sharedCache = it }
+            }
 
         @Volatile
         var currentExoPlayer: ExoPlayer? = null
