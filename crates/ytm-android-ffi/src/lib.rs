@@ -294,6 +294,8 @@ pub struct FfiCollection {
     pub sorts: Vec<FfiPlaylistSort>,
     /// Saved to the library, as the last list that carried it said.
     pub saved: bool,
+    /// An album's playlist id, which saving it to the library takes.
+    pub save_id: Option<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -793,6 +795,7 @@ pub fn fetch_collection(id: String, is_album: bool) -> Result<FfiCollection, And
         owned: col.owned,
         sorts,
         saved,
+        save_id: col.save_id,
     })
 }
 
@@ -1560,4 +1563,10 @@ pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<S
 pub fn upload_track(path: String) -> Result<(), AndroidCoreError> {
     let c = core()?;
     c.runtime().block_on(c.upload_file(&path)).map_err(err)
+}
+
+/// What deletes this uploaded song from the account, if the uploads listed it.
+#[uniffi::export]
+pub fn fetch_upload_entity(video_id: String) -> Option<String> {
+    ytm_core::ytm::upload_entity(&video_id)
 }
