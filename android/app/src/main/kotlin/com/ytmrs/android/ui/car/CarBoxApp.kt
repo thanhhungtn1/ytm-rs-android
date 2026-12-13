@@ -587,7 +587,11 @@ private fun CarNowPlayingOverlay(
     val coroutineScope = rememberCoroutineScope()
     var sideMenuOpen by remember { mutableStateOf(false) }
 
-    KeepScreenOnEffect(enabled = playback.isShowingVideo)
+    val carUiState by vm.ui.collectAsStateWithLifecycle()
+    // Keep awake for video, while playing, and while the Lyrics tab is showing.
+    KeepScreenOnEffect(
+        enabled = carUiState.keepScreenOn && (playback.isShowingVideo || playback.isPlaying || rightTab == 0),
+    )
 
     Box(
         modifier = Modifier

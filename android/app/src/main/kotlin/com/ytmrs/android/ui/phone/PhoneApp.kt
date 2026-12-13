@@ -512,7 +512,12 @@ private fun PhoneNowPlayingSheet(
         if (pagerPages.getOrNull(pagerState.currentPage) == "Related") vm.loadRelated(track.id)
     }
 
-    KeepScreenOnEffect(enabled = uiState.keepScreenOn && (playback.isShowingVideo || playback.isPlaying))
+    // Keep awake while a video plays, while music plays, and while the listener is
+    // reading the Lyrics page (even paused).
+    KeepScreenOnEffect(
+        enabled = uiState.keepScreenOn &&
+            (playback.isShowingVideo || playback.isPlaying || pagerPages.getOrNull(pagerState.currentPage) == "Lyrics"),
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
