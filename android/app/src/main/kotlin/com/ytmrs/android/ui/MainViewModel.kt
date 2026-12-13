@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytmrs.android.R
 import com.ytmrs.android.core.YtmRepository
+import com.ytmrs.android.media.DownloadsStore
 import com.ytmrs.android.media.PlayerController
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.voice.RecognizeCaptureUnavailableException
@@ -17,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.ytm_android_ffi.AndroidCoreInfo
@@ -159,6 +162,9 @@ data class UiState(
     val downloadsOnMobileData: Boolean = false,
     /** The brand channel being acted as (`null`: the Google account's own). */
     val currentChannelPageId: String? = null,
+    /** Completed downloads (Library › Downloads), newest first. */
+    val downloadedTracks: List<FfiTrack> = emptyList(),
+    val downloadedIds: Set<String> = emptySet(),
     // ---- library extras ----
     val podcasts: List<FfiCard> = emptyList(),
     val podcastsLoading: Boolean = false,
@@ -290,7 +296,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_ui.value.currentRoute == AppRoute.Library) loadLibrary()
             // Resume on open / pick up the queue from another device, paused (desktop).
             player.restoreOnOpenIfNeeded()
+            refreshDownloads()
         }
+        viewModelScope.launch {
+            player.state
+                .map { it.downloadedVersion }
+                .distinctUntilChanged()
+                .collect { refreshDownloads() }
+        }
+    }
+
+    /** Reload the downloads index (finished downloads, newest first). */
+    fun refreshDownloads() {
+        val tracks = DownloadsStore.get(getApplication()).completedTracks()
+        _ui.update { it.copy(downloadedTracks = tracks, downloadedIds = tracks.map { t -> t.id }.toSet()) }
     }
 
     fun accentColor(): Color {

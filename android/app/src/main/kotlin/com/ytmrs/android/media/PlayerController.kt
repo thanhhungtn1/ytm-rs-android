@@ -91,6 +91,8 @@ data class PlaybackState(
     val sleepAtSongEnd: Boolean = false,
     /** This queue slot was downloaded for offline playback. */
     val downloaded: Boolean = false,
+    /** Bumped whenever the downloads index changes (UI refreshes badges/lists). */
+    val downloadedVersion: Int = 0,
 ) {
     val currentTrack: FfiTrack?
         get() = queue.getOrNull(currentIndex)
@@ -342,6 +344,9 @@ class PlayerController private constructor(
 
     init {
         PlaybackService.transportBridge = transportBridge
+        Downloads.onChanged = { _, _ ->
+            _state.update { it.copy(downloadedVersion = it.downloadedVersion + 1) }
+        }
         connectController()
         scope.launch {
             _positionMs.subscriptionCount
@@ -1192,6 +1197,7 @@ class PlayerController private constructor(
     // ---- per-track start: reporting, segments, canvas, scrobble state ----
 
     private fun onTrackStarted(generation: Long, track: FfiTrack, sourceMode: MediaSourceMode) {
+        _state.update { it.copy(downloaded = downloadsStore().isCompleted(track.id)) }
         transitionsSinceRadio++
         scrobbledThisTrack = false
         sponsorSegments = emptyList()
@@ -1289,6 +1295,37 @@ class PlayerController private constructor(
                 conn.disconnect()
             }
         }
+    }
+
+    // ---- downloads ----
+
+    fun isDownloaded(videoId: String): Boolean =
+        DownloadsStore.get(appContext).isCompleted(videoId)
+
+    fun downloadsStore(): DownloadsStore = DownloadsStore.get(appContext)
+
+    /** Queue or cancel/remove this track's download. False: blocked by the mobile-data gate. */
+    fun setTrackDownloaded(track: FfiTrack, downloaded: Boolean): Boolean {
+        if (downloaded) {
+            if (!Downloads.isUnmetered(appContext) && !repository.sessionStore.getDownloadsOnMobileData()) {
+                return false
+            }
+            Downloads.enqueue(appContext, track)
+            // Wake the service so its foreground notification/manager start now.
+            runCatching {
+                ContextCompat.startForegroundService(
+                    appContext,
+                    android.content.Intent(appContext, YtmDownloadService::class.java).apply {
+                        action = androidx.media3.exoplayer.offline.DownloadService.ACTION_INIT
+                    },
+                )
+            }
+        } else {
+            Downloads.remove(appContext, track.id)
+        }
+        _state.update { it.copy(downloadedVersion = it.downloadedVersion + 1) }
+        saveResumeSnapshotSoon()
+        return true
     }
 
     // ---- queue reorder, resume snapshot, restore ----
@@ -1626,7 +1663,13 @@ class PlayerController private constructor(
         externallyDriven = false
         lastPreviousPressAtMs = 0L
 
-        val initialMode = decideInitialSourceMode(track.hasVideo, _state.value.preferredSourceMode)
+        // A completed download plays from the cache as its song, offline included.
+        val completedDownload = downloadsStore().isCompleted(track.id)
+        val initialMode = if (completedDownload) {
+            MediaSourceMode.Song
+        } else {
+            decideInitialSourceMode(track.hasVideo, _state.value.preferredSourceMode)
+        }
 
         _state.update {
             it.copy(
@@ -1680,7 +1723,11 @@ class PlayerController private constructor(
                     }
                 }
 
-                val streamResult = resolveCachedOrFetch(track.id)
+                val streamResult = if (completedDownload) {
+                    Result.success(downloadedPlaceholderStream(track))
+                } else {
+                    resolveCachedOrFetch(track.id)
+                }
                 if (generation != playGeneration) return@withLock
 
                 streamResult.fold(
@@ -1835,7 +1882,12 @@ class PlayerController private constructor(
             }
 
             val nextTrack = _state.value.queue.getOrNull(targetIdx) ?: return@launch
-            val desiredMode = decideInitialSourceMode(nextTrack.hasVideo, _state.value.preferredSourceMode)
+            val nextCompleted = downloadsStore().isCompleted(nextTrack.id)
+            val desiredMode = if (nextCompleted) {
+                MediaSourceMode.Song
+            } else {
+                decideInitialSourceMode(nextTrack.hasVideo, _state.value.preferredSourceMode)
+            }
 
             var actualMode = MediaSourceMode.Song
             var resolvedVideoStream: FfiResolvedVideoStream? = null
@@ -1855,7 +1907,11 @@ class PlayerController private constructor(
                     buildAudioMediaItem(nextTrack.id, nextTrack, audioStream)
                 }
             } else {
-                val audioStream = resolveCachedOrFetch(nextTrack.id).getOrNull() ?: return@launch
+                val audioStream = if (nextCompleted) {
+                    downloadedPlaceholderStream(nextTrack)
+                } else {
+                    resolveCachedOrFetch(nextTrack.id).getOrNull() ?: return@launch
+                }
                 if (generation != playGeneration) return@launch
                 StreamHeaders.put(audioStream.url, audioStream.userAgent)
                 buildAudioMediaItem(nextTrack.id, nextTrack, audioStream)

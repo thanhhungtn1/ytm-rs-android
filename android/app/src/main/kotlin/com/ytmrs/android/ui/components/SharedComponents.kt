@@ -73,7 +73,9 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PushPin
@@ -610,6 +612,9 @@ fun YtmTrackRow(
     modifier: Modifier = Modifier,
     /** Tapping a credited artist: (name, linked profile id or null when unlinked). */
     onArtistClick: ((String, String?) -> Unit)? = null,
+    downloaded: Boolean = false,
+    rating: uniffi.ytm_android_ffi.FfiSongRating? = null,
+    dimDisliked: Boolean = false,
 ) {
     val bg by animateColorAsState(
         targetValue = if (isPlayingThis) accent.copy(alpha = 0.16f) else rowColor,
@@ -688,7 +693,7 @@ fun YtmTrackRow(
                     text = track.title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 15.sp,
-                        color = if (isPlayingThis) accent else YtmTokens.Text,
+                        color = if (isPlayingThis) accent else if (dimDisliked && rating == uniffi.ytm_android_ffi.FfiSongRating.DISLIKE) YtmTokens.TextFaint else YtmTokens.Text,
                         fontWeight = if (isPlayingThis) FontWeight.SemiBold else FontWeight.Medium,
                     ),
                     maxLines = 1,
@@ -718,6 +723,24 @@ fun YtmTrackRow(
             }
         }
 
+        if (downloaded) {
+            Icon(
+                Icons.Rounded.Download,
+                contentDescription = "Downloaded",
+                tint = YtmTokens.TextFaint,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        if (rating != null && rating != uniffi.ytm_android_ffi.FfiSongRating.INDIFFERENT) {
+            Icon(
+                if (rating == uniffi.ytm_android_ffi.FfiSongRating.LIKE) Icons.Rounded.Favorite else Icons.Rounded.ThumbDown,
+                contentDescription = if (rating == uniffi.ytm_android_ffi.FfiSongRating.LIKE) "Liked" else "Disliked",
+                tint = if (rating == uniffi.ytm_android_ffi.FfiSongRating.LIKE) accent else YtmTokens.TextFaint,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
         val durText = formatDurationSeconds(track.durationSecs)
         if (durText.isNotEmpty()) {
             Spacer(modifier = Modifier.width(8.dp))
@@ -954,11 +977,18 @@ fun YtmTrackActionSheet(
     var showCredits by remember(track.id) { mutableStateOf(false) }
     var songSaved by remember(track.id) { mutableStateOf<Boolean?>(null) }
     var speedPinned by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    var downloadState by remember(track.id) { mutableStateOf<String?>(null) }
     val sheetContext = LocalContext.current
     LaunchedEffect(track.id, vm) {
         if (vm == null) return@LaunchedEffect
         vm.repository.fetchSongSaved(track.id).onSuccess { saved -> songSaved = saved }
         vm.repository.fetchSpeedDialPinned("song", track.id).onSuccess { pinned -> speedPinned = pinned }
+        val store = vm.player.downloadsStore()
+        downloadState = when {
+            store.isCompleted(track.id) -> "done"
+            store.contains(track.id) -> "pending"
+            else -> null
+        }
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -1047,6 +1077,24 @@ fun YtmTrackActionSheet(
                         val nowPinned = speedPinned != true
                         vm.setSpeedDial("song", track.id, nowPinned)
                         speedPinned = nowPinned
+                    }
+                }
+                SheetActionRow(
+                    Icons.Rounded.Download,
+                    when (downloadState) {
+                        "done" -> "Remove download"
+                        "pending" -> "Downloading… (tap to cancel)"
+                        else -> "Download"
+                    },
+                    YtmTokens.Text,
+                ) {
+                    if (downloadState != null) {
+                        vm.player.setTrackDownloaded(track, downloaded = false)
+                        downloadState = null
+                    } else if (vm.player.setTrackDownloaded(track, downloaded = true)) {
+                        downloadState = "pending"
+                    } else {
+                        vm.showToast("Downloads are off on mobile data — turn it on in Settings › Advanced")
                     }
                 }
                 SheetActionRow(Icons.Rounded.Info, "Song credits", YtmTokens.Text) {

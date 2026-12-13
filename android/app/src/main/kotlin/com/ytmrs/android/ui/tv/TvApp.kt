@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PushPin
@@ -2301,6 +2302,9 @@ private fun TvLibraryBody(
         if (ui.showPodcasts) vm.loadPodcasts()
         vm.loadUploads()
     }
+    LaunchedEffect(playback.downloadedVersion) {
+        vm.refreshDownloads()
+    }
     val uploadContext = LocalContext.current
     val uploadScope = rememberCoroutineScope()
     val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -2380,6 +2384,26 @@ private fun TvLibraryBody(
                 onClick = { playTrackAndOpenPlayer(vm, ui.uploads, idx, playback.currentTrack?.id) },
                 onMore = { vm.openTrackMenu(track, playlistId = "uploads") },
             )
+        }
+        if (ui.downloadedTracks.isNotEmpty()) {
+            item(key = "library-downloads-header") {
+                Text("Downloads", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+            }
+            itemsIndexed(
+                items = ui.downloadedTracks,
+                key = { idx, track -> "library-download-${track.id}-$idx" },
+                contentType = { _, _ -> "track-row" },
+            ) { idx, track ->
+                TvTrackRow(
+                    track = track,
+                    index = idx + 1,
+                    isPlaying = playback.currentTrack?.id == track.id,
+                    accent = accent,
+                    onClick = { playTrackAndOpenPlayer(vm, ui.downloadedTracks, idx, playback.currentTrack?.id) },
+                    onMore = { vm.openTrackMenu(track) },
+                    downloaded = true,
+                )
+            }
         }
         if (lib.history.isEmpty()) {
             item(key = "library-history-empty") {
@@ -3577,6 +3601,7 @@ private fun TvTrackRow(
     accent: Color,
     onClick: () -> Unit,
     onMore: () -> Unit,
+    downloaded: Boolean = false,
 ) {
     val focusMemory = LocalTvFocusMemory.current
     val rowFocus = remember(track.id) { FocusRequester() }
@@ -3651,6 +3676,10 @@ private fun TvTrackRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (downloaded) {
+                    Icon(Icons.Rounded.Download, contentDescription = "Downloaded", tint = YtmTokens.TextFaint, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
                 }
                 formatDurationSeconds(track.durationSecs).takeIf { it.isNotEmpty() }?.let { dur ->
                     Text(dur, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
@@ -4389,11 +4418,18 @@ private fun TvTrackActionsDialog(
     var showCredits by remember(track.id) { mutableStateOf(false) }
     var songSaved by remember(track.id) { mutableStateOf<Boolean?>(null) }
     var speedPinned by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    var downloadState by remember(track.id) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     LaunchedEffect(track.id, vm) {
         if (vm == null) return@LaunchedEffect
         vm.repository.fetchSongSaved(track.id).onSuccess { songSaved = it }
         vm.repository.fetchSpeedDialPinned("song", track.id).onSuccess { speedPinned = it }
+        val store = vm.player.downloadsStore()
+        downloadState = when {
+            store.isCompleted(track.id) -> "done"
+            store.contains(track.id) -> "pending"
+            else -> null
+        }
     }
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -4426,6 +4462,23 @@ private fun TvTrackActionsDialog(
                         val nowPinned = speedPinned != true
                         vm.setSpeedDial("song", track.id, nowPinned)
                         speedPinned = nowPinned
+                    }
+                }
+                TvSimpleRow(
+                    when (downloadState) {
+                        "done" -> "Remove download"
+                        "pending" -> "Downloading… (cancel)"
+                        else -> "Download"
+                    },
+                    accent,
+                ) {
+                    if (downloadState != null) {
+                        vm.player.setTrackDownloaded(track, downloaded = false)
+                        downloadState = null
+                    } else if (vm.player.setTrackDownloaded(track, downloaded = true)) {
+                        downloadState = "pending"
+                    } else {
+                        vm.showToast("Downloads are off on mobile data — turn it on in Settings › Advanced")
                     }
                 }
                 TvSimpleRow("Song credits", accent) { showCredits = true }

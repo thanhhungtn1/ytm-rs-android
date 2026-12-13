@@ -405,6 +405,11 @@ fun CarBoxApp(
                 onStartRadio = { vm.startRadio(menuTrack) },
                 onOpenAlbum = { id, title -> vm.pushRoute(AppRoute.Collection(id, true, title)) },
                 onOpenArtist = { id, name -> vm.pushRoute(AppRoute.Artist(id, name)) },
+                vm = vm,
+                playlistId = ui.actionPlaylistId,
+                setId = ui.actionSetId,
+                beforeSetId = ui.actionBeforeSetId,
+                afterSetId = ui.actionAfterSetId,
             )
         }
     }

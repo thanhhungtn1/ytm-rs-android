@@ -1031,10 +1031,11 @@ private fun LibraryScreenBody(
         Column(
             modifier = modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Spacer(modifier = Modifier.height(48.dp))
             Text(
                 text = "Sign in to see your library",
                 style = MaterialTheme.typography.titleLarge,
@@ -1050,6 +1051,25 @@ private fun LibraryScreenBody(
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
             ) {
                 Text("Sign in with Google")
+            }
+            if (ui.downloadedTracks.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(28.dp))
+                Text(
+                    text = "Downloads",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.Start),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                ui.downloadedTracks.forEachIndexed { idx, track ->
+                    YtmTrackRow(
+                        track = track,
+                        isPlayingThis = playback.currentTrack?.id == track.id,
+                        accent = accent,
+                        onClick = { vm.playTracksAndOpenNowPlaying(ui.downloadedTracks, idx) },
+                        onMoreClick = { vm.openTrackMenu(track) },
+                        downloaded = true,
+                    )
+                }
             }
         }
         return
@@ -1070,6 +1090,7 @@ private fun LibraryScreenBody(
         add("Artists")
         if (ui.showPodcasts) add("Podcasts")
         add("Uploads")
+        add("Downloads")
         add("History")
     }
     LaunchedEffect(tab) {
@@ -1198,6 +1219,30 @@ private fun LibraryScreenBody(
                         onMoreClick = { vm.openTrackMenu(track, playlistId = "uploads") },
                         modifier = Modifier.padding(horizontal = 12.dp),
                     )
+                }
+            }
+            "Downloads" -> {
+                if (ui.downloadedTracks.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Nothing downloaded yet. Use Download in a song's menu.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = YtmTokens.TextDim,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+                } else {
+                    itemsIndexed(ui.downloadedTracks) { idx, track ->
+                        YtmTrackRow(
+                            track = track,
+                            isPlayingThis = playback.currentTrack?.id == track.id,
+                            accent = accent,
+                            onClick = { vm.playTracksAndOpenNowPlaying(ui.downloadedTracks, idx) },
+                            onMoreClick = { vm.openTrackMenu(track) },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            downloaded = true,
+                        )
+                    }
                 }
             }
             else -> if (lib.history.isEmpty()) {
@@ -1418,6 +1463,9 @@ private fun CollectionScreenBody(
                 accent = accent,
                 indexNumber = if (col.isAlbum) idx + 1 else null,
                 onClick = { vm.playTracksAndOpenNowPlaying(col.tracks, idx) },
+                downloaded = track.id in ui.downloadedIds,
+                rating = if ((ui.ratingIconsInLists || ui.dimDisliked) && track.id == playback.currentTrack?.id) playback.rating else null,
+                dimDisliked = ui.dimDisliked,
                 onMoreClick = {
                     if (col.owned && !col.isAlbum) {
                         vm.openTrackMenu(
