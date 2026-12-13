@@ -142,10 +142,99 @@ pub struct FfiChip {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiReleaseSource {
+    pub browse_id: String,
+    pub params: String,
+    pub continuation: Option<String>,
+    pub single: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiShelf {
     pub title: String,
     pub cards: Vec<FfiCard>,
     pub tracks: Vec<FfiTrack>,
+    /// An artist release shelf's next-page source, when it has more releases.
+    pub release_source: Option<FfiReleaseSource>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiReleasePage {
+    pub cards: Vec<FfiCard>,
+    pub next_source: Option<FfiReleaseSource>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiPlaylistSort {
+    pub name: String,
+    pub on: bool,
+    pub actions_json: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiCredit {
+    pub role: String,
+    pub names: Vec<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSegment {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub video_duration_secs: f64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiLyricsExtraLine {
+    pub roman: Option<String>,
+    pub trans: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiChannel {
+    pub name: String,
+    pub handle: Option<String>,
+    pub has_channel: bool,
+    pub page_id: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiServerQueue {
+    pub tracks: Vec<FfiTrack>,
+    pub index: u64,
+    pub watched_at: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSearchPage {
+    pub tracks: Vec<FfiTrack>,
+    pub cards: Vec<FfiCard>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiScopedResults {
+    pub tracks: Vec<FfiTrack>,
+    pub episodes: Vec<FfiTrack>,
+    pub cards: Vec<FfiCard>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiResolvedLink {
+    pub kind: FfiTargetKind,
+    pub id: String,
+    pub title: String,
+    pub track: Option<FfiTrack>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiCollaboration {
+    pub playlist_id: String,
+    pub private: bool,
+    pub on: bool,
+    pub allow_new: bool,
+    pub invite_link: Option<String>,
+    pub collaborators: Vec<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -197,6 +286,14 @@ pub struct FfiCollection {
     /// By track row, the music video its credits link through (album rows swapped for
     /// their song); empty/`None` means the track itself.
     pub artist_credit_videos: Vec<Option<String>>,
+    /// By track row, the playlist entry id (`setVideoId`) for removing it; empty for albums.
+    pub set_ids: Vec<Option<String>>,
+    /// The account's own playlist (editable), not one saved from someone else.
+    pub owned: bool,
+    /// Your own playlist's sort orders, from YouTube Music's menu. Empty for anything else.
+    pub sorts: Vec<FfiPlaylistSort>,
+    /// Saved to the library, as the last list that carried it said.
+    pub saved: bool,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -208,6 +305,7 @@ pub struct FfiArtistPage {
     pub description: Option<String>,
     pub thumb_url: Option<String>,
     pub mix_id: Option<String>,
+    pub subscribed: bool,
     pub top_songs: Vec<FfiTrack>,
     pub shelves: Vec<FfiShelf>,
 }
@@ -440,11 +538,13 @@ fn map_shelf(s: &Shelf) -> FfiShelf {
             title: s.title.clone(),
             cards: cards.iter().map(map_card).collect(),
             tracks: Vec::new(),
+            release_source: None,
         },
         ShelfKind::Songs { tracks, .. } => FfiShelf {
             title: s.title.clone(),
             cards: Vec::new(),
             tracks: tracks.iter().map(map_track).collect(),
+            release_source: None,
         },
     }
 }
@@ -664,6 +764,8 @@ pub fn fetch_collection(id: String, is_album: bool) -> Result<FfiCollection, And
     let col = c.runtime().block_on(c.collection(&id, is_album)).map_err(err)?;
     let subtitle = col.byline();
     let artist_credit_videos: Vec<Option<String>> = (0..col.tracks.len()).map(|i| Some(col.artist_credit_video(i, &col.tracks[i].id).to_owned())).collect();
+    let saved = col.save_id.as_deref().and_then(ytm_core::ytm::in_library).or_else(|| ytm_core::ytm::in_library(&col.id)).unwrap_or(false);
+    let sorts = col.sorts.iter().map(|s| FfiPlaylistSort { name: s.name.clone(), on: s.on, actions_json: s.actions.to_string() }).collect();
     Ok(FfiCollection {
         id: col.id,
         is_album: col.is_album,
@@ -674,6 +776,10 @@ pub fn fetch_collection(id: String, is_album: bool) -> Result<FfiCollection, And
         mix_id: col.mix,
         tracks: col.tracks.iter().map(map_track).collect(),
         artist_credit_videos,
+        set_ids: col.set_ids,
+        owned: col.owned,
+        sorts,
+        saved,
     })
 }
 
@@ -684,10 +790,15 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
     let mut shelves = Vec::new();
     for rel in &page.releases {
         if !rel.cards.is_empty() {
+            let release_source = match &rel.load {
+                ytm_core::backend::ArtistReleaseLoad::Ready(source) | ytm_core::backend::ArtistReleaseLoad::Failed(source) => Some(map_release_source(source)),
+                _ => None,
+            };
             shelves.push(FfiShelf {
                 title: rel.title.clone(),
                 cards: rel.cards.iter().map(map_card).collect(),
                 tracks: Vec::new(),
+                release_source,
             });
         }
     }
@@ -696,6 +807,7 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
             title: "Playlists".to_owned(),
             cards: page.playlists.iter().map(map_card).collect(),
             tracks: Vec::new(),
+            release_source: None,
         });
     }
     if !page.similar.is_empty() {
@@ -703,6 +815,7 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
             title: "Fans might also like".to_owned(),
             cards: page.similar.iter().map(map_card).collect(),
             tracks: Vec::new(),
+            release_source: None,
         });
     }
     Ok(FfiArtistPage {
@@ -713,6 +826,7 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
         description: page.description,
         thumb_url: best_thumb(&page.banner, 1080),
         mix_id: page.mix,
+        subscribed: page.subscribed,
         top_songs: page.top.iter().map(map_track).collect(),
         shelves,
     })
@@ -1032,4 +1146,398 @@ pub fn export_playlist(id: String, csv: bool) -> Result<FfiPlaylistExport, Andro
     let format = if csv { ytm_core::playlist_export::Format::Csv } else { ytm_core::playlist_export::Format::Json };
     let (title, contents) = c.runtime().block_on(c.export_playlist(&id, format)).map_err(err)?;
     Ok(FfiPlaylistExport { title, contents, extension: format.extension().to_owned() })
+}
+
+// ------------------------------------------------------------ play reporting
+
+/// Tell YouTube this song started playing; watchtime flushes follow on ticks.
+#[uniffi::export]
+pub fn begin_play_report(video_id: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.begin_play_report(&video_id)).map_err(err)
+}
+
+/// One position tick (seconds) toward the next watchtime flush.
+#[uniffi::export]
+pub fn report_watchtime_tick(video_id: String, position_secs: f64) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.report_tick(&video_id, position_secs));
+    Ok(())
+}
+
+/// Flush the last stretch of a play (song ended or was left).
+#[uniffi::export]
+pub fn end_play_report(video_id: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.end_play_report(&video_id));
+    Ok(())
+}
+
+/// Desktop's normalization gain in dB for a measured loudness: Normal to the -14 LUFS
+/// target, Quiet 5 dB under it, boosting at most 6 dB.
+#[uniffi::export]
+pub fn normalization_gain_db(loudness_db: f32, quiet: bool) -> f32 {
+    ytm_core::normalization_gain_db(loudness_db, quiet)
+}
+
+#[uniffi::export]
+pub fn dislike_song(video_id: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.dislike_track(&video_id)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn remove_song_rating(video_id: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.remove_rating(&video_id)).map_err(err)
+}
+
+/// Songs and artists like this one (the Related shelves, core's `related`).
+#[uniffi::export]
+pub fn fetch_related(video_id: String) -> Result<Vec<FfiShelf>, AndroidCoreError> {
+    let c = core()?;
+    let shelves = c.runtime().block_on(c.related(&video_id)).map_err(err)?;
+    Ok(shelves.iter().map(map_shelf).collect())
+}
+
+#[uniffi::export]
+pub fn set_artist_subscribed(channel_id: String, on: bool) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.set_subscribed(&channel_id, on)).map_err(err)
+}
+
+/// Whether a song is saved to the library, as the last list that carried it said.
+#[uniffi::export]
+pub fn fetch_song_saved(video_id: String) -> Option<bool> {
+    core().ok().and_then(|c| c.song_saved(&video_id))
+}
+
+#[uniffi::export]
+pub fn save_song_to_library(video_id: String, save: bool) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.save_song(&video_id, save)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn save_collection_to_library(playlist_id: String, save: bool) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.save_collection(&playlist_id, save)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn fetch_channels() -> Result<Vec<FfiChannel>, AndroidCoreError> {
+    let c = core()?;
+    let channels = c.runtime().block_on(c.channels()).map_err(err)?;
+    Ok(channels.iter().map(|ch| FfiChannel {
+        name: ch.name.clone(),
+        handle: ch.handle.clone(),
+        has_channel: ch.has_channel,
+        page_id: ch.page_id.clone(),
+    }).collect())
+}
+
+/// Act as another of the account's channels (`page_id` none: its own).
+#[uniffi::export]
+pub fn switch_channel(page_id: Option<String>) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.switch_channel(page_id).map_err(err)
+}
+
+/// The queue last played on another device, paused where it left off.
+#[uniffi::export]
+pub fn fetch_server_queue() -> Result<Option<FfiServerQueue>, AndroidCoreError> {
+    let c = core()?;
+    let queue = c.runtime().block_on(c.server_queue()).map_err(err)?;
+    Ok(queue.map(|q| FfiServerQueue {
+        tracks: q.tracks.iter().map(map_track).collect(),
+        index: q.index as u64,
+        watched_at: q.watched_at,
+    }))
+}
+
+/// Whether an item is pinned on the Speed dial (`kind`: song/album/playlist/artist).
+#[uniffi::export]
+pub fn fetch_speed_dial_pinned(kind: String, id: String) -> Option<bool> {
+    core().ok().and_then(|c| c.speed_dial_pinned(&kind, &id))
+}
+
+#[uniffi::export]
+pub fn set_speed_dial_pinned(kind: String, id: String, pinned: bool) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.set_speed_dial(&kind, &id, pinned)).map_err(err)
+}
+
+/// Restricted Mode: YouTube leaves out explicit songs and mature material.
+#[uniffi::export]
+pub fn set_restricted_mode(on: bool) {
+    if let Ok(c) = core() {
+        c.set_restricted(on);
+    }
+}
+
+/// Podcast shows and episodes are offered at all.
+#[uniffi::export]
+pub fn set_podcasts_enabled(on: bool) {
+    if let Ok(c) = core() {
+        c.set_podcasts(on);
+    }
+}
+
+#[uniffi::export]
+pub fn podcasts_enabled() -> bool {
+    core().map(|c| c.podcasts_on()).unwrap_or(false)
+}
+
+#[uniffi::export]
+pub fn fetch_podcasts() -> Result<Vec<FfiCard>, AndroidCoreError> {
+    let c = core()?;
+    let podcasts = c.runtime().block_on(c.saved_podcasts()).map_err(err)?;
+    Ok(podcasts.iter().map(map_card).collect())
+}
+
+#[uniffi::export]
+pub fn fetch_uploads() -> Result<Vec<FfiTrack>, AndroidCoreError> {
+    let c = core()?;
+    let uploads = c.runtime().block_on(c.uploads()).map_err(err)?;
+    Ok(uploads.iter().map(map_track).collect())
+}
+
+#[uniffi::export]
+pub fn delete_upload(entity: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.delete_upload(&entity)).map_err(err)
+}
+
+// ------------------------------------------------------------ playlists
+
+/// Add songs to a playlist (`mode`: skip/add/ask duplicates). False: none went in.
+#[uniffi::export]
+pub fn add_to_playlist(playlist_id: String, video_ids: Vec<String>, mode: String) -> Result<bool, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.add_to_playlist(&playlist_id, &video_ids, &mode)).map_err(err)
+}
+
+/// The playlist ids that already contain this song.
+#[uniffi::export]
+pub fn fetch_playlists_with(video_id: String) -> Result<Vec<String>, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.playlists_with(&video_id)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn edit_playlist(id: String, title: String, description: String, privacy: Option<String>) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.edit_playlist(&id, &title, &description, privacy.as_deref())).map_err(err)
+}
+
+/// Upload a square JPEG and make it the playlist's cover.
+#[uniffi::export]
+pub fn set_playlist_cover(id: String, jpeg: Vec<u8>) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.set_playlist_cover_jpeg(&id, jpeg)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn remove_playlist_cover(id: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.remove_playlist_cover(&id)).map_err(err)
+}
+
+/// Take entries out: parallel video ids and set ids (empty set id: by video id).
+#[uniffi::export]
+pub fn remove_from_playlist(playlist_id: String, video_ids: Vec<String>, set_ids: Vec<Option<String>>) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    let items: Vec<(String, String)> = video_ids.into_iter().zip(set_ids.into_iter().map(|s| s.unwrap_or_default())).collect();
+    c.runtime().block_on(c.remove_from_playlist(&playlist_id, &items)).map_err(err)
+}
+
+/// Move an entry to just before `before` (or to the end).
+#[uniffi::export]
+pub fn move_in_playlist(playlist_id: String, set_id: String, before: Option<String>) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.move_in_playlist(&playlist_id, &set_id, before.as_deref())).map_err(err)
+}
+
+/// Apply one of the playlist's own sort orders (its `actions`, as JSON).
+#[uniffi::export]
+pub fn sort_playlist(id: String, actions_json: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.sort_playlist(&id, &actions_json)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn delete_playlist(id: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.delete_playlist(&id)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn fetch_collaboration(playlist_id: String) -> Result<FfiCollaboration, AndroidCoreError> {
+    let c = core()?;
+    let collab = c.runtime().block_on(c.collaboration(&playlist_id)).map_err(err)?;
+    Ok(FfiCollaboration {
+        playlist_id: collab.playlist_id,
+        private: collab.private,
+        on: collab.on,
+        allow_new: collab.allow_new,
+        invite_link: collab.invite_link,
+        collaborators: collab.collaborators,
+    })
+}
+
+#[uniffi::export]
+pub fn set_collaboration_on(playlist_id: String, on: bool) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.set_collaboration_on(&playlist_id, on)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn set_collaboration_allow(playlist_id: String, allow: bool) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.set_collaboration_allow(&playlist_id, allow)).map_err(err)
+}
+
+// ------------------------------------------------------------ pages, search, extras
+
+/// The page a shared/opened link stands for (deep links).
+#[uniffi::export]
+pub fn resolve_link(url: String) -> Result<Option<FfiResolvedLink>, AndroidCoreError> {
+    let c = core()?;
+    let target = c.runtime().block_on(c.resolve_link(&url)).map_err(err)?;
+    Ok(target.map(|t| match t {
+        Target::Song(track) => FfiResolvedLink { kind: FfiTargetKind::Song, id: track.id.clone(), title: track.title.clone(), track: Some(map_track(&track)) },
+        Target::Album(id) => FfiResolvedLink { kind: FfiTargetKind::Album, id, title: String::new(), track: None },
+        Target::Playlist(id) => FfiResolvedLink { kind: FfiTargetKind::Playlist, id, title: String::new(), track: None },
+        Target::Artist(id) => FfiResolvedLink { kind: FfiTargetKind::Artist, id, title: String::new(), track: None },
+    }))
+}
+
+#[uniffi::export]
+pub fn fetch_song_credits(video_id: String) -> Result<Vec<FfiCredit>, AndroidCoreError> {
+    let c = core()?;
+    let credits = c.runtime().block_on(c.song_credits(&video_id)).map_err(err)?;
+    Ok(credits.iter().map(|cr| FfiCredit { role: cr.role.clone(), names: cr.names.clone() }).collect())
+}
+
+/// A song's comments as raw JSON (first page; CONTINUATION tokens inside it page on).
+#[uniffi::export]
+pub fn fetch_comments(video_id: String) -> Result<Option<String>, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.comments_json(&video_id)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn fetch_comments_page(token: String) -> Result<Option<String>, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.comments_page_json(&token)).map_err(err)
+}
+
+/// Act on a comment (like/reply/post): the endpoint and body the comment carried.
+#[uniffi::export]
+pub fn comment_action(endpoint: String, body_json: String) -> Result<String, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.comment_action(&endpoint, &body_json)).map_err(err)
+}
+
+/// The next page of a filtered song/video search.
+#[uniffi::export]
+pub fn search_more(token: String) -> Result<FfiSearchPage, AndroidCoreError> {
+    let c = core()?;
+    let page = c.runtime().block_on(c.search_more(&token)).map_err(err)?;
+    Ok(FfiSearchPage { tracks: page.tracks.iter().map(map_track).collect(), cards: Vec::new(), continuation: page.continuation })
+}
+
+/// The first page of songs (or videos) for a filtered search.
+#[uniffi::export]
+pub fn search_tracks_page(query: String, videos: bool) -> Result<FfiSearchPage, AndroidCoreError> {
+    let c = core()?;
+    let page = c.runtime().block_on(c.search_tracks_page(&query, videos)).map_err(err)?;
+    Ok(FfiSearchPage { tracks: page.tracks.iter().map(map_track).collect(), cards: Vec::new(), continuation: page.continuation })
+}
+
+/// Every card of one kind a search finds (Show all for a card shelf).
+#[uniffi::export]
+pub fn search_cards_all(query: String, kind: String) -> Result<Vec<FfiCard>, AndroidCoreError> {
+    let c = core()?;
+    let cards = c.runtime().block_on(c.search_cards_all(&query, &kind)).map_err(err)?;
+    Ok(cards.iter().map(map_card).collect())
+}
+
+/// Search only the library or only the uploads.
+#[uniffi::export]
+pub fn search_in_scope(query: String, scope: String) -> Result<FfiScopedResults, AndroidCoreError> {
+    let c = core()?;
+    let results = c.runtime().block_on(c.search_in(&query, &scope)).map_err(err)?;
+    Ok(FfiScopedResults {
+        tracks: results.tracks.iter().map(map_track).collect(),
+        episodes: results.episodes.iter().map(map_track).collect(),
+        cards: results.cards.iter().map(map_card).collect(),
+    })
+}
+
+fn map_release_source(source: &ytm_core::backend::ArtistReleaseSource) -> FfiReleaseSource {
+    FfiReleaseSource {
+        browse_id: source.browse_id.clone(),
+        params: source.params.clone(),
+        continuation: source.continuation.clone(),
+        single: source.single,
+    }
+}
+
+/// The next page of an artist page's release shelf ("More releases").
+#[uniffi::export]
+pub fn fetch_artist_releases_page(source: FfiReleaseSource, artist_id: String, artist_name: String) -> Result<FfiReleasePage, AndroidCoreError> {
+    let c = core()?;
+    let core_source = ytm_core::backend::ArtistReleaseSource {
+        browse_id: source.browse_id,
+        params: source.params,
+        continuation: source.continuation,
+        single: source.single,
+    };
+    let (cards, next) = c.runtime().block_on(c.artist_releases(&core_source)).map_err(err)?;
+    let artist = model::Link { name: artist_name, id: Some(artist_id) };
+    let cards: Vec<FfiCard> = cards.into_iter().map(|card| map_card(&ytm_core::ytm::artist_release_card(card, &artist, core_source.single))).collect();
+    let next_source = next.map(|token| FfiReleaseSource {
+        browse_id: core_source.browse_id.clone(),
+        params: core_source.params.clone(),
+        continuation: Some(token),
+        single: core_source.single,
+    });
+    Ok(FfiReleasePage { cards, next_source })
+}
+
+/// SponsorBlock's parts of a video to skip (music videos; album songs have none).
+#[uniffi::export]
+pub fn fetch_segments(video_id: String) -> Result<Vec<FfiSegment>, AndroidCoreError> {
+    let c = core()?;
+    let segments = c.runtime().block_on(c.segments(&video_id)).map_err(err)?;
+    Ok(segments.iter().map(|s| FfiSegment { start_secs: s.start, end_secs: s.end, video_duration_secs: s.video_duration }).collect())
+}
+
+/// Whether a SponsorBlock segment was marked on a cut of this length (seconds).
+#[uniffi::export]
+pub fn segment_fits(video_duration_secs: f64, duration_secs: f64) -> bool {
+    video_duration_secs <= 0.0 || (video_duration_secs - duration_secs).abs() < 3.0
+}
+
+/// The animated-cover clip for a song, when Apple Music has one.
+#[uniffi::export]
+pub fn fetch_canvas_clip(track: FfiTrack) -> Option<String> {
+    let c = core().ok()?;
+    let core_track = to_core_track(&track);
+    c.runtime().block_on(c.canvas_clip(&core_track))
+}
+
+/// Romanization/translation for lyric lines, index-aligned (empty guesses stay empty).
+#[uniffi::export]
+pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<String>, target: String) -> Vec<FfiLyricsExtraLine> {
+    let Some(c) = core().ok() else { return lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect() };
+    let extras = c.runtime().block_on(c.lyrics_extras(&cache_key, lines.clone(), lang.as_deref(), &target));
+    match extras {
+        Some(e) => (0..lines.len()).map(|i| FfiLyricsExtraLine {
+            roman: e.roman.get(i).cloned().flatten(),
+            trans: e.trans.get(i).cloned().flatten(),
+        }).collect(),
+        None => lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect(),
+    }
 }
