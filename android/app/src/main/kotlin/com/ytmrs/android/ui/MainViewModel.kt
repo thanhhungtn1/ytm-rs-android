@@ -31,6 +31,9 @@ import uniffi.ytm_android_ffi.FfiExploreFeed
 import uniffi.ytm_android_ffi.FfiHomeFeed
 import uniffi.ytm_android_ffi.FfiLibrary
 import uniffi.ytm_android_ffi.FfiPlaylistExport
+import uniffi.ytm_android_ffi.FfiReleaseSource
+import uniffi.ytm_android_ffi.FfiScopedResults
+import uniffi.ytm_android_ffi.FfiSearchPage
 import uniffi.ytm_android_ffi.FfiRecognizeProblem
 import uniffi.ytm_android_ffi.FfiRecognizedSong
 import uniffi.ytm_android_ffi.FfiSearchResults
@@ -47,8 +50,14 @@ sealed interface AppRoute {
     data object Library : AppRoute
     data class Collection(val id: String, val isAlbum: Boolean, val title: String) : AppRoute
     data class Artist(val id: String, val name: String) : AppRoute
+    /** A search section opened in full ("Show all"): kind is songs/videos/albums/artists/playlists/podcasts. */
+    data class SearchSection(val query: String, val kind: String) : AppRoute
     data object Settings : AppRoute
 }
+
+/** Extra artist-release cards loaded by "More releases", by shelf index. */
+@Immutable
+data class ReleaseOverride(val cards: List<FfiCard>, val nextSource: FfiReleaseSource?)
 
 @Immutable
 data class UiState(
@@ -90,9 +99,93 @@ data class UiState(
     val voiceSearchLanguage: String? = null,
     val voiceLanguagePickerOpen: Boolean = false,
     val actionTrack: FfiTrack? = null,
+    /** The playlist this track menu was opened from (id + its setVideoId), for remove/move. */
+    val actionPlaylistId: String? = null,
+    val actionSetId: String? = null,
+    /** Neighbours in that playlist, for Move up/down (setVideoIds). */
+    val actionBeforeSetId: String? = null,
+    val actionAfterSetId: String? = null,
     val toastMessage: String? = null,
     val coreInfo: AndroidCoreInfo? = null,
     val recognize: RecognizeState = RecognizeState.Hidden,
+    // ---- parity-pass settings mirrors (persisted in SessionStore) ----
+    val autoplay: Boolean = true,
+    val smartShuffle: Boolean = false,
+    val resumeOnOpen: Boolean = false,
+    val pickUpQueue: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val hideExplicit: Boolean = false,
+    val showPodcasts: Boolean = false,
+    val showComments: Boolean = false,
+    val restrictedMode: Boolean = false,
+    val skipNonMusic: Boolean = true,
+    val songsNotVideos: Boolean = true,
+    val showMusicVideos: Boolean = true,
+    val ambientLight: Boolean = true,
+    val animatedCovers: Boolean = false,
+    val hideVideosInSearch: Boolean = false,
+    val showDislikeButton: Boolean = true,
+    val ratingIconsInLists: Boolean = false,
+    val dimDisliked: Boolean = false,
+    val skipDisliked: Boolean = false,
+    val holdToRemoveLike: Boolean = false,
+    val normalization: String = "normal",
+    val fadeWhenPausing: Boolean = false,
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "flat",
+    val speedPercent: Int = 100,
+    val keepPitch: Boolean = true,
+    val transposeSemitones: Int = 0,
+    val reverbPreset: String = "off",
+    val lyricsRomanization: Boolean = true,
+    val lyricsTranslation: Boolean = true,
+    val lyricsTargetLanguage: String = "en",
+    val lyricsOffsetMs: Int = 0,
+    val lyricsWordTrimMs: Int = 0,
+    val lyricsLineTrimMs: Int = 0,
+    val lyricsTextSizePercent: Int = 100,
+    val lyricsLineWeight: String = "theme",
+    val lyricsTranslationSizePercent: Int = 100,
+    val neteaseLyrics: Boolean = false,
+    val lyricsDisabledProviders: Set<String> = emptySet(),
+    val accentOverride: String = "cover",
+    val appFont: String = "inter",
+    val startPage: String = "home",
+    val hiddenHomeSections: Set<String> = emptySet(),
+    val youtubeLinks: Boolean = false,
+    val proxyMode: String = "off",
+    val proxyUrl: String = "",
+    val listenBrainzToken: String = "",
+    val downloadsOnMobileData: Boolean = false,
+    // ---- library extras ----
+    val podcasts: List<FfiCard> = emptyList(),
+    val podcastsLoading: Boolean = false,
+    val uploads: List<FfiTrack> = emptyList(),
+    val uploadsLoading: Boolean = false,
+    // ---- search scopes & sections ----
+    val searchScope: String = "everywhere",
+    val scopedResults: FfiScopedResults? = null,
+    val scopedLoading: Boolean = false,
+    val sectionTracks: List<FfiTrack> = emptyList(),
+    val sectionCards: List<FfiCard> = emptyList(),
+    val sectionContinuation: String? = null,
+    val sectionLoading: Boolean = false,
+    val sectionLoadingMore: Boolean = false,
+    // ---- artist releases paging ----
+    val releaseOverrides: Map<Int, ReleaseOverride> = emptyMap(),
+    val releasesLoadingShelf: Int = -1,
+    // ---- related / comments (now playing) ----
+    val relatedForId: String? = null,
+    val relatedShelves: List<FfiShelf> = emptyList(),
+    val relatedLoading: Boolean = false,
+    val commentsForId: String? = null,
+    val commentsLoading: Boolean = false,
+    val commentsLoaded: Boolean = false,
+    val commentsOff: Boolean = false,
+    val commentsError: String? = null,
+    val commentsItems: List<com.ytmrs.android.ui.components.CommentNodeUi> = emptyList(),
+    val commentsNextToken: String? = null,
+    val commentsCreateParams: String? = null,
 ) {
     val currentRoute: AppRoute get() = routeStack.lastOrNull() ?: AppRoute.Home
     val canGoBack: Boolean get() = routeStack.size > 1
@@ -104,6 +197,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _ui = MutableStateFlow(
         UiState(
+            routeStack = listOf(
+                when (repository.sessionStore.getStartPage()) {
+                    "library" -> AppRoute.Library
+                    "search" -> AppRoute.Search
+                    "explore" -> AppRoute.Explore
+                    else -> AppRoute.Home
+                },
+            ),
             recentSearches = repository.sessionStore.getRecentSearches(),
             highContrastCarMode = repository.sessionStore.getHighContrastCar(),
             reduceMotion = repository.sessionStore.getReduceMotion(),
@@ -115,6 +216,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             contentCountryOptions = repository.contentCountryOptions,
             voiceSearchLanguage = repository.sessionStore.getVoiceSearchLanguage(),
             coreInfo = repository.coreInfo,
+            autoplay = repository.sessionStore.getAutoplay(),
+            smartShuffle = repository.sessionStore.getSmartShuffle(),
+            resumeOnOpen = repository.sessionStore.getResumeOnOpen(),
+            pickUpQueue = repository.sessionStore.getPickUpQueue(),
+            keepScreenOn = repository.sessionStore.getKeepScreenOn(),
+            hideExplicit = repository.sessionStore.getHideExplicit(),
+            showPodcasts = repository.sessionStore.getShowPodcasts(),
+            showComments = repository.sessionStore.getShowComments(),
+            restrictedMode = repository.sessionStore.getRestrictedMode(),
+            skipNonMusic = repository.sessionStore.getSkipNonMusic(),
+            songsNotVideos = repository.sessionStore.getSongsNotVideos(),
+            showMusicVideos = repository.sessionStore.getShowMusicVideos(),
+            ambientLight = repository.sessionStore.getAmbientLight(),
+            animatedCovers = repository.sessionStore.getAnimatedCovers(),
+            hideVideosInSearch = repository.sessionStore.getHideVideosInSearch(),
+            showDislikeButton = repository.sessionStore.getShowDislikeButton(),
+            ratingIconsInLists = repository.sessionStore.getRatingIconsInLists(),
+            dimDisliked = repository.sessionStore.getDimDisliked(),
+            skipDisliked = repository.sessionStore.getSkipDisliked(),
+            holdToRemoveLike = repository.sessionStore.getHoldToRemoveLike(),
+            normalization = repository.sessionStore.getNormalization(),
+            fadeWhenPausing = repository.sessionStore.getFadeWhenPausing(),
+            eqEnabled = repository.sessionStore.getEqEnabled(),
+            eqPreset = repository.sessionStore.getEqPreset(),
+            speedPercent = repository.sessionStore.getPlaybackSpeedPercent(),
+            keepPitch = repository.sessionStore.getKeepPitch(),
+            transposeSemitones = repository.sessionStore.getTransposeSemitones(),
+            reverbPreset = repository.sessionStore.getReverbPreset(),
+            lyricsRomanization = repository.sessionStore.getLyricsRomanization(),
+            lyricsTranslation = repository.sessionStore.getLyricsTranslation(),
+            lyricsTargetLanguage = repository.sessionStore.getLyricsTargetLanguage(),
+            lyricsOffsetMs = repository.sessionStore.getLyricsOffsetMs(),
+            lyricsWordTrimMs = repository.sessionStore.getLyricsWordTrimMs(),
+            lyricsLineTrimMs = repository.sessionStore.getLyricsLineTrimMs(),
+            lyricsTextSizePercent = repository.sessionStore.getLyricsTextSizePercent(),
+            lyricsLineWeight = repository.sessionStore.getLyricsLineWeight(),
+            lyricsTranslationSizePercent = repository.sessionStore.getLyricsTranslationSizePercent(),
+            neteaseLyrics = repository.sessionStore.getNetEaseLyrics(),
+            lyricsDisabledProviders = repository.sessionStore.getLyricsDisabledProviders(),
+            accentOverride = repository.sessionStore.getAccentOverride(),
+            appFont = repository.sessionStore.getAppFont(),
+            startPage = repository.sessionStore.getStartPage(),
+            hiddenHomeSections = repository.sessionStore.getHiddenHomeSections(),
+            youtubeLinks = repository.sessionStore.getYoutubeLinks(),
+            proxyMode = repository.sessionStore.getProxyMode(),
+            proxyUrl = repository.sessionStore.getProxyUrl(),
+            listenBrainzToken = repository.sessionStore.getListenBrainzToken(),
+            downloadsOnMobileData = repository.sessionStore.getDownloadsOnMobileData(),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -135,10 +284,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(account = account) }
             }
             loadHome(null)
+            if (_ui.value.currentRoute == AppRoute.Library) loadLibrary()
+            // Resume on open / pick up the queue from another device, paused (desktop).
+            player.restoreOnOpenIfNeeded()
         }
     }
 
     fun accentColor(): Color {
+        val override = _ui.value.accentOverride
+        val chosen = com.ytmrs.android.ui.theme.ACCENT_CHOICES.firstOrNull { it.first == override }
+        if (chosen != null) return Color(chosen.second)
         val argb = playback.value.art?.accentArgb ?: return YtmTokens.AccentDefault
         return Color(argb.toInt())
     }
@@ -171,6 +326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is AppRoute.Mood -> loadMood(route.params)
             is AppRoute.Collection -> loadCollection(route.id, route.isAlbum)
             is AppRoute.Artist -> loadArtist(route.id)
+            is AppRoute.SearchSection -> loadSearchSection(route.query, route.kind)
             AppRoute.Explore -> if (_ui.value.exploreFeed == null) loadExplore()
             AppRoute.Library -> loadLibrary()
             else -> {}
@@ -349,6 +505,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
+        if (_ui.value.searchScope != "everywhere") {
+            _ui.update { it.copy(scopedLoading = true) }
+            loadScopedSearch(trimmed)
+        }
     }
 
     fun loadLibrary() {
@@ -405,9 +565,747 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** New playlist starting with this song (the Add to playlist sheet's top row). */
+    fun createPlaylistWithSong(title: String, videoId: String) {
+        val name = title.trim()
+        if (name.isEmpty() || !_ui.value.account.signedIn) return
+        viewModelScope.launch {
+            repository.createPlaylist(name, listOf(videoId)).fold(
+                onSuccess = { id ->
+                    val card = FfiCard(
+                        title = name,
+                        subtitle = "",
+                        thumbUrl = null,
+                        targetKind = FfiTargetKind.PLAYLIST,
+                        targetId = id,
+                        explicit = false,
+                        isRound = false,
+                        songTrack = null,
+                    )
+                    madePlaylists += card to System.currentTimeMillis()
+                    _ui.update { state ->
+                        val lib = state.library ?: return@update state
+                        state.copy(library = lib.copy(playlists = mergeMadePlaylists(lib.playlists, madePlaylists, System.currentTimeMillis())))
+                    }
+                    showToast("Playlist created")
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't create the playlist") },
+            )
+        }
+    }
+
     fun setLyricsFont(key: String) {
         repository.sessionStore.setLyricsFont(key)
         _ui.update { it.copy(lyricsFont = key) }
+    }
+
+    // ---- parity-pass settings (persist + apply) ----
+
+    fun setAutoplay(on: Boolean) {
+        repository.sessionStore.setAutoplay(on)
+        _ui.update { it.copy(autoplay = on) }
+        player.refreshPrequeueAfterAutoplayChange()
+    }
+
+    fun setSmartShuffle(on: Boolean) {
+        repository.sessionStore.setSmartShuffle(on)
+        _ui.update { it.copy(smartShuffle = on) }
+        player.setSmartShuffle(on)
+    }
+
+    fun setResumeOnOpen(on: Boolean) {
+        repository.sessionStore.setResumeOnOpen(on)
+        _ui.update { it.copy(resumeOnOpen = on) }
+    }
+
+    fun setPickUpQueue(on: Boolean) {
+        repository.sessionStore.setPickUpQueue(on)
+        _ui.update { it.copy(pickUpQueue = on) }
+    }
+
+    fun setKeepScreenOn(on: Boolean) {
+        repository.sessionStore.setKeepScreenOn(on)
+        _ui.update { it.copy(keepScreenOn = on) }
+    }
+
+    fun setHideExplicit(on: Boolean) {
+        repository.sessionStore.setHideExplicit(on)
+        _ui.update { it.copy(hideExplicit = on) }
+        // Lists already loaded were filtered at fetch time; reload what is on screen.
+        loadHome(_ui.value.selectedMoodParams)
+        if (_ui.value.currentRoute == AppRoute.Library) loadLibrary()
+        _ui.value.collection?.let { loadCollection(it.id, it.isAlbum) }
+    }
+
+    fun setShowPodcasts(on: Boolean) {
+        repository.sessionStore.setShowPodcasts(on)
+        repository.setPodcastsEnabled(on)
+        _ui.update { it.copy(showPodcasts = on) }
+    }
+
+    fun setShowComments(on: Boolean) {
+        repository.sessionStore.setShowComments(on)
+        _ui.update { it.copy(showComments = on) }
+    }
+
+    fun setRestrictedMode(on: Boolean) {
+        repository.sessionStore.setRestrictedMode(on)
+        repository.setRestrictedMode(on)
+        _ui.update { it.copy(restrictedMode = on) }
+    }
+
+    fun setSkipNonMusic(on: Boolean) {
+        repository.sessionStore.setSkipNonMusic(on)
+        _ui.update { it.copy(skipNonMusic = on) }
+    }
+
+    fun setSongsNotVideos(on: Boolean) {
+        repository.sessionStore.setSongsNotVideos(on)
+        _ui.update { it.copy(songsNotVideos = on) }
+    }
+
+    fun setShowMusicVideos(on: Boolean) {
+        repository.sessionStore.setShowMusicVideos(on)
+        _ui.update { it.copy(showMusicVideos = on) }
+    }
+
+    fun setAmbientLight(on: Boolean) {
+        repository.sessionStore.setAmbientLight(on)
+        _ui.update { it.copy(ambientLight = on) }
+    }
+
+    fun setAnimatedCovers(on: Boolean) {
+        repository.sessionStore.setAnimatedCovers(on)
+        _ui.update { it.copy(animatedCovers = on) }
+        if (!on) player.clearCanvasClip()
+    }
+
+    fun setHideVideosInSearch(on: Boolean) {
+        repository.sessionStore.setHideVideosInSearch(on)
+        _ui.update { it.copy(hideVideosInSearch = on) }
+    }
+
+    fun setShowDislikeButton(on: Boolean) {
+        repository.sessionStore.setShowDislikeButton(on)
+        _ui.update { it.copy(showDislikeButton = on) }
+    }
+
+    fun setRatingIconsInLists(on: Boolean) {
+        repository.sessionStore.setRatingIconsInLists(on)
+        _ui.update { it.copy(ratingIconsInLists = on) }
+    }
+
+    fun setDimDisliked(on: Boolean) {
+        repository.sessionStore.setDimDisliked(on)
+        _ui.update { it.copy(dimDisliked = on) }
+    }
+
+    fun setSkipDisliked(on: Boolean) {
+        repository.sessionStore.setSkipDisliked(on)
+        _ui.update { it.copy(skipDisliked = on) }
+    }
+
+    fun setHoldToRemoveLike(on: Boolean) {
+        repository.sessionStore.setHoldToRemoveLike(on)
+        _ui.update { it.copy(holdToRemoveLike = on) }
+    }
+
+    fun setNormalization(mode: String) {
+        repository.sessionStore.setNormalization(mode)
+        _ui.update { it.copy(normalization = mode) }
+        player.refreshNormalization()
+    }
+
+    fun setFadeWhenPausing(on: Boolean) {
+        repository.sessionStore.setFadeWhenPausing(on)
+        _ui.update { it.copy(fadeWhenPausing = on) }
+    }
+
+    fun setEqEnabled(on: Boolean) {
+        repository.sessionStore.setEqEnabled(on)
+        _ui.update { it.copy(eqEnabled = on) }
+        player.sendSoundCommand()
+    }
+
+    fun setEqPreset(key: String) {
+        repository.sessionStore.setEqPreset(key)
+        _ui.update { it.copy(eqPreset = key) }
+        player.sendSoundCommand()
+    }
+
+    fun setSpeedPercent(percent: Int) {
+        _ui.update { it.copy(speedPercent = percent) }
+        player.setSpeedPercent(percent)
+    }
+
+    fun setKeepPitch(on: Boolean) {
+        _ui.update { it.copy(keepPitch = on) }
+        player.setKeepPitch(on)
+    }
+
+    fun setTransposeSemitones(semitones: Int) {
+        val clamped = semitones.coerceIn(-12, 12)
+        _ui.update { it.copy(transposeSemitones = clamped) }
+        player.setTransposeSemitones(clamped)
+    }
+
+    fun setReverbPreset(key: String) {
+        repository.sessionStore.setReverbPreset(key)
+        _ui.update { it.copy(reverbPreset = key) }
+        player.sendSoundCommand()
+    }
+
+    fun setLyricsRomanization(on: Boolean) {
+        repository.sessionStore.setLyricsRomanization(on)
+        _ui.update { it.copy(lyricsRomanization = on) }
+    }
+
+    fun setLyricsTranslation(on: Boolean) {
+        repository.sessionStore.setLyricsTranslation(on)
+        _ui.update { it.copy(lyricsTranslation = on) }
+    }
+
+    fun setLyricsTargetLanguage(code: String) {
+        repository.sessionStore.setLyricsTargetLanguage(code)
+        _ui.update { it.copy(lyricsTargetLanguage = code) }
+    }
+
+    fun setLyricsOffsets(globalMs: Int, wordMs: Int, lineMs: Int) {
+        repository.sessionStore.setLyricsOffsets(globalMs, wordMs, lineMs)
+        _ui.update { it.copy(lyricsOffsetMs = globalMs, lyricsWordTrimMs = wordMs, lyricsLineTrimMs = lineMs) }
+    }
+
+    fun setLyricsTextSizePercent(percent: Int) {
+        repository.sessionStore.setLyricsTextSizePercent(percent)
+        _ui.update { it.copy(lyricsTextSizePercent = percent) }
+    }
+
+    fun setLyricsLineWeight(weight: String) {
+        repository.sessionStore.setLyricsLineWeight(weight)
+        _ui.update { it.copy(lyricsLineWeight = weight) }
+    }
+
+    fun setLyricsTranslationSizePercent(percent: Int) {
+        repository.sessionStore.setLyricsTranslationSizePercent(percent)
+        _ui.update { it.copy(lyricsTranslationSizePercent = percent) }
+    }
+
+    fun setNetEaseLyrics(on: Boolean) {
+        repository.sessionStore.setNetEaseLyrics(on)
+        repository.setNetEaseLyrics(on)
+        _ui.update { it.copy(neteaseLyrics = on) }
+    }
+
+    fun setLyricsProviderEnabled(providerKey: String, enabled: Boolean) {
+        val disabled = _ui.value.lyricsDisabledProviders.toMutableSet()
+        if (enabled) disabled.remove(providerKey) else disabled.add(providerKey)
+        repository.sessionStore.setLyricsDisabledProviders(disabled)
+        _ui.update { it.copy(lyricsDisabledProviders = disabled) }
+    }
+
+    fun setAccentOverride(key: String) {
+        repository.sessionStore.setAccentOverride(key)
+        _ui.update { it.copy(accentOverride = key) }
+    }
+
+    fun setAppFont(key: String) {
+        repository.sessionStore.setAppFont(key)
+        _ui.update { it.copy(appFont = key) }
+    }
+
+    fun setStartPage(page: String) {
+        repository.sessionStore.setStartPage(page)
+        _ui.update { it.copy(startPage = page) }
+    }
+
+    fun hideHomeSection(title: String) {
+        val hidden = _ui.value.hiddenHomeSections + title
+        repository.sessionStore.setHiddenHomeSections(hidden)
+        _ui.update { it.copy(hiddenHomeSections = hidden) }
+        showToast("Hidden \u201C$title\u201D on Home")
+    }
+
+    fun showHomeSection(title: String) {
+        val hidden = _ui.value.hiddenHomeSections - title
+        repository.sessionStore.setHiddenHomeSections(hidden)
+        _ui.update { it.copy(hiddenHomeSections = hidden) }
+    }
+
+    fun setYoutubeLinks(on: Boolean) {
+        repository.sessionStore.setYoutubeLinks(on)
+        _ui.update { it.copy(youtubeLinks = on) }
+    }
+
+    fun setProxy(mode: String, url: String) {
+        repository.sessionStore.setProxyMode(mode)
+        repository.sessionStore.setProxyUrl(url)
+        _ui.update { it.copy(proxyMode = mode, proxyUrl = url) }
+        showToast("Proxy applies on restart")
+    }
+
+    fun setListenBrainzToken(token: String) {
+        repository.sessionStore.setListenBrainzToken(token)
+        _ui.update { it.copy(listenBrainzToken = token) }
+    }
+
+    fun setDownloadsOnMobileData(on: Boolean) {
+        repository.sessionStore.setDownloadsOnMobileData(on)
+        _ui.update { it.copy(downloadsOnMobileData = on) }
+    }
+
+    // ---- library extras: podcasts & uploads ----
+
+    fun loadPodcasts() {
+        if (_ui.value.podcastsLoading) return
+        _ui.update { it.copy(podcastsLoading = true) }
+        viewModelScope.launch {
+            repository.fetchPodcasts().fold(
+                onSuccess = { podcasts -> _ui.update { it.copy(podcasts = podcasts, podcastsLoading = false) } },
+                onFailure = { _ui.update { it.copy(podcastsLoading = false) } },
+            )
+        }
+    }
+
+    fun loadUploads() {
+        if (_ui.value.uploadsLoading) return
+        _ui.update { it.copy(uploadsLoading = true) }
+        viewModelScope.launch {
+            repository.fetchUploads().fold(
+                onSuccess = { uploads -> _ui.update { it.copy(uploads = uploads, uploadsLoading = false) } },
+                onFailure = { err ->
+                    _ui.update { it.copy(uploadsLoading = false) }
+                    showToast(err.localizedMessage ?: "Couldn't load your uploads")
+                },
+            )
+        }
+    }
+
+    fun deleteUpload(track: FfiTrack) {
+        viewModelScope.launch {
+            val entity = repository.fetchUploadEntityFor(track.id).getOrNull()
+            if (entity == null) {
+                showToast("Couldn't find that upload's delete target")
+                return@launch
+            }
+            repository.deleteUpload(entity).fold(
+                onSuccess = {
+                    _ui.update { it.copy(uploads = it.uploads.filter { u -> u.id != track.id }) }
+                    showToast("Upload deleted")
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't delete that upload") },
+            )
+        }
+    }
+
+    /** Copy a picked audio file to a readable path and upload it (Library › Uploads). */
+    fun uploadTrackFile(path: String) {
+        viewModelScope.launch {
+            showToast("Uploading\u2026")
+            repository.uploadTrack(path).fold(
+                onSuccess = {
+                    showToast("Upload complete")
+                    loadUploads()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Upload failed") },
+            )
+        }
+    }
+
+    // ---- artist page actions ----
+
+    fun toggleSubscribe(artist: FfiArtistPage) {
+        val on = !artist.subscribed
+        _ui.update { it.copy(artist = artist.copy(subscribed = on)) }
+        viewModelScope.launch {
+            repository.setArtistSubscribed(artist.id, on).fold(
+                onSuccess = { showToast(if (on) "Subscribed to ${artist.name}" else "Unsubscribed from ${artist.name}") },
+                onFailure = { err ->
+                    _ui.update { it.copy(artist = artist) }
+                    showToast(err.localizedMessage ?: "Couldn't change subscription")
+                },
+            )
+        }
+    }
+
+    fun loadMoreReleases(artist: FfiArtistPage, shelfIndex: Int, source: FfiReleaseSource) {
+        if (_ui.value.releasesLoadingShelf >= 0) return
+        _ui.update { it.copy(releasesLoadingShelf = shelfIndex) }
+        viewModelScope.launch {
+            repository.fetchArtistReleasesPage(source, artist.id, artist.name).fold(
+                onSuccess = { page ->
+                    _ui.update { state ->
+                        val prev = state.releaseOverrides[shelfIndex]
+                        state.copy(
+                            releasesLoadingShelf = -1,
+                            releaseOverrides = state.releaseOverrides + (shelfIndex to ReleaseOverride(
+                                cards = (prev?.cards.orEmpty() + page.cards).distinctBy { it.targetId },
+                                nextSource = page.nextSource,
+                            )),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _ui.update { it.copy(releasesLoadingShelf = -1) }
+                    showToast(err.localizedMessage ?: "Couldn't load more releases")
+                },
+            )
+        }
+    }
+
+    // ---- collection save state ----
+
+    /** Saved to the library: the core's last word, or membership in a loaded library. */
+    fun collectionSaved(col: FfiCollection): Boolean {
+        if (col.saved) return true
+        val lib = _ui.value.library ?: return false
+        val ids = (lib.albums + lib.playlists).map { it.targetId }.toSet()
+        return col.id in ids || col.saveId?.let { it in ids } == true
+    }
+
+    fun toggleCollectionSaved(col: FfiCollection) {
+        val playlistId = col.saveId ?: col.id
+        val save = !collectionSaved(col)
+        viewModelScope.launch {
+            repository.saveCollectionToLibrary(playlistId, save).fold(
+                onSuccess = {
+                    showToast(if (save) "Saved to your library" else "Removed from your library")
+                    _ui.update { it.copy(collection = it.collection?.copy(saved = save)) }
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't change your library") },
+            )
+        }
+    }
+
+    // ---- search scopes & sections ----
+
+    fun setSearchScope(scope: String) {
+        _ui.update { it.copy(searchScope = scope, scopedResults = null, scopedLoading = scope != "everywhere") }
+        if (scope != "everywhere") loadScopedSearch()
+    }
+
+    private fun loadScopedSearch(query: String = _ui.value.searchQuery) {
+        val scope = _ui.value.searchScope
+        if (scope == "everywhere" || query.isBlank()) {
+            _ui.update { it.copy(scopedLoading = false, scopedResults = null) }
+            return
+        }
+        viewModelScope.launch {
+            repository.searchInScope(query, scope).fold(
+                onSuccess = { results ->
+                    if (_ui.value.searchQuery == query && _ui.value.searchScope == scope) {
+                        _ui.update { it.copy(scopedResults = results, scopedLoading = false) }
+                    }
+                },
+                onFailure = {
+                    if (_ui.value.searchQuery == query) _ui.update { it.copy(scopedLoading = false) }
+                },
+            )
+        }
+    }
+
+    fun openSearchSection(query: String, kind: String) {
+        pushRoute(AppRoute.SearchSection(query, kind))
+    }
+
+    fun loadSearchSection(query: String, kind: String) {
+        _ui.update { it.copy(sectionLoading = true, sectionTracks = emptyList(), sectionCards = emptyList(), sectionContinuation = null) }
+        viewModelScope.launch {
+            val result: Result<FfiSearchPage> = when (kind) {
+                "songs" -> repository.searchTracksPage(query, videos = false)
+                "videos" -> repository.searchTracksPage(query, videos = true)
+                else -> repository.searchCardsAll(query, kind).map { FfiSearchPage(tracks = emptyList(), cards = it, continuation = null) }
+            }
+            result.fold(
+                onSuccess = { page ->
+                    _ui.update {
+                        it.copy(
+                            sectionLoading = false,
+                            sectionTracks = page.tracks,
+                            sectionCards = page.cards,
+                            sectionContinuation = page.continuation,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _ui.update { it.copy(sectionLoading = false) }
+                    showToast(err.localizedMessage ?: "Couldn't load that section")
+                },
+            )
+        }
+    }
+
+    fun loadMoreSearchSection() {
+        val token = _ui.value.sectionContinuation ?: return
+        if (_ui.value.sectionLoadingMore) return
+        _ui.update { it.copy(sectionLoadingMore = true) }
+        viewModelScope.launch {
+            repository.searchMore(token).fold(
+                onSuccess = { page ->
+                    _ui.update {
+                        it.copy(
+                            sectionLoadingMore = false,
+                            sectionTracks = it.sectionTracks + page.tracks,
+                            sectionContinuation = page.continuation,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _ui.update { it.copy(sectionLoadingMore = false) }
+                    showToast(err.localizedMessage ?: "Couldn't load more")
+                },
+            )
+        }
+    }
+
+    // ---- related & comments ----
+
+    fun loadRelated(videoId: String) {
+        if (_ui.value.relatedForId == videoId && _ui.value.relatedShelves.isNotEmpty()) return
+        _ui.update { it.copy(relatedForId = videoId, relatedLoading = true, relatedShelves = emptyList()) }
+        viewModelScope.launch {
+            repository.fetchRelated(videoId).fold(
+                onSuccess = { shelves ->
+                    if (_ui.value.relatedForId == videoId) {
+                        _ui.update { it.copy(relatedShelves = shelves, relatedLoading = false) }
+                    }
+                },
+                onFailure = {
+                    if (_ui.value.relatedForId == videoId) _ui.update { it.copy(relatedLoading = false) }
+                },
+            )
+        }
+    }
+
+    fun loadComments(videoId: String) {
+        if (_ui.value.commentsForId == videoId && _ui.value.commentsLoaded) return
+        _ui.update {
+            it.copy(
+                commentsForId = videoId, commentsLoading = true, commentsLoaded = false,
+                commentsOff = false, commentsError = null, commentsItems = emptyList(),
+                commentsNextToken = null, commentsCreateParams = null,
+            )
+        }
+        viewModelScope.launch {
+            repository.fetchComments(videoId).fold(
+                onSuccess = { json ->
+                    if (_ui.value.commentsForId != videoId) return@fold
+                    if (json == null) {
+                        _ui.update { it.copy(commentsLoading = false, commentsLoaded = true, commentsError = "Couldn't load comments") }
+                        return@fold
+                    }
+                    val page = com.ytmrs.android.ui.components.parseCommentsPage(json)
+                    _ui.update {
+                        it.copy(
+                            commentsLoading = false, commentsLoaded = true, commentsOff = page.off,
+                            commentsItems = page.items, commentsNextToken = page.nextToken,
+                            commentsCreateParams = page.createParams,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (_ui.value.commentsForId == videoId) {
+                        _ui.update { it.copy(commentsLoading = false, commentsLoaded = true, commentsError = err.localizedMessage) }
+                    }
+                },
+            )
+        }
+    }
+
+    fun refreshComments(videoId: String) {
+        _ui.update { it.copy(commentsLoaded = false, commentsForId = null) }
+        loadComments(videoId)
+    }
+
+    fun loadMoreComments() {
+        val token = _ui.value.commentsNextToken ?: return
+        if (_ui.value.commentsLoading) return
+        val videoId = _ui.value.commentsForId ?: return
+        _ui.update { it.copy(commentsLoading = true) }
+        viewModelScope.launch {
+            repository.fetchCommentsPage(token).fold(
+                onSuccess = { json ->
+                    if (_ui.value.commentsForId != videoId || json == null) {
+                        _ui.update { it.copy(commentsLoading = false) }
+                        return@fold
+                    }
+                    val page = com.ytmrs.android.ui.components.parseCommentsPage(json)
+                    _ui.update {
+                        it.copy(
+                            commentsLoading = false,
+                            commentsItems = it.commentsItems + page.items,
+                            commentsNextToken = page.nextToken,
+                        )
+                    }
+                },
+                onFailure = { _ui.update { it.copy(commentsLoading = false) } },
+            )
+        }
+    }
+
+    // ---- playlist suite (track menu + collection page) ----
+
+    /** Remove this entry from the playlist it was opened from, then reload that page. */
+    fun removeFromPlaylistAction(playlistId: String, track: FfiTrack, setId: String?) {
+        viewModelScope.launch {
+            repository.removeFromPlaylist(playlistId, listOf(track.id), listOf(setId)).fold(
+                onSuccess = {
+                    showToast("Removed from this playlist")
+                    _ui.value.collection?.let { if (it.id == playlistId) loadCollection(it.id, it.isAlbum) }
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't remove that song") },
+            )
+        }
+    }
+
+    /** Move an entry to just before `beforeSetId` (or to the end), then reload. */
+    fun moveTrackInPlaylist(playlistId: String, setId: String, beforeSetId: String?) {
+        viewModelScope.launch {
+            repository.moveInPlaylist(playlistId, setId, beforeSetId).fold(
+                onSuccess = {
+                    _ui.value.collection?.let { if (it.id == playlistId) loadCollection(it.id, it.isAlbum) }
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't move that song") },
+            )
+        }
+    }
+
+    fun saveSongToggle(track: FfiTrack, save: Boolean, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            repository.saveSongToLibrary(track.id, save).fold(
+                onSuccess = {
+                    showToast(if (save) "Saved to your library" else "Removed from your library")
+                    onDone(save)
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't change your library") },
+            )
+        }
+    }
+
+    fun setSpeedDial(kind: String, id: String, pinned: Boolean) {
+        viewModelScope.launch {
+            repository.setSpeedDialPinned(kind, id, pinned).fold(
+                onSuccess = { showToast(if (pinned) "Pinned to Speed dial" else "Removed from Speed dial") },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't change Speed dial") },
+            )
+        }
+    }
+
+    fun editPlaylist(id: String, title: String, description: String, privacy: String?) {
+        viewModelScope.launch {
+            repository.editPlaylist(id, title, description, privacy).fold(
+                onSuccess = {
+                    showToast("Playlist updated")
+                    _ui.value.collection?.let { if (it.id == id) loadCollection(it.id, it.isAlbum) }
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't update the playlist") },
+            )
+        }
+    }
+
+    fun setPlaylistCover(id: String, jpeg: ByteArray) {
+        viewModelScope.launch {
+            repository.setPlaylistCover(id, jpeg).fold(
+                onSuccess = {
+                    showToast("Cover updated")
+                    _ui.value.collection?.let { if (it.id == id) loadCollection(it.id, it.isAlbum) }
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't change the picture") },
+            )
+        }
+    }
+
+    fun removePlaylistCover(id: String) {
+        viewModelScope.launch {
+            repository.removePlaylistCover(id).fold(
+                onSuccess = {
+                    showToast("Cover removed")
+                    _ui.value.collection?.let { if (it.id == id) loadCollection(it.id, it.isAlbum) }
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't remove the picture") },
+            )
+        }
+    }
+
+    fun sortPlaylist(id: String, actionsJson: String, name: String) {
+        viewModelScope.launch {
+            repository.sortPlaylist(id, actionsJson).fold(
+                onSuccess = {
+                    showToast("Sorted by $name")
+                    _ui.value.collection?.let { if (it.id == id) loadCollection(it.id, it.isAlbum) }
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't sort the playlist") },
+            )
+        }
+    }
+
+    fun deletePlaylist(id: String) {
+        viewModelScope.launch {
+            repository.deletePlaylist(id).fold(
+                onSuccess = {
+                    showToast("Playlist deleted")
+                    madePlaylists.removeAll { it.first.targetId == id }
+                    loadLibrary()
+                    popBackRoute()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't delete the playlist") },
+            )
+        }
+    }
+
+    private fun popBackRoute() {
+        if (_ui.value.routeStack.size > 1) {
+            _ui.update { it.copy(routeStack = it.routeStack.dropLast(1)) }
+        }
+    }
+
+    fun setCollaboration(playlistId: String, on: Boolean? = null, allow: Boolean? = null) {
+        viewModelScope.launch {
+            val result = when {
+                on != null -> repository.setCollaborationOn(playlistId, on)
+                allow != null -> repository.setCollaborationAllow(playlistId, allow)
+                else -> return@launch
+            }
+            result.fold(
+                onSuccess = { showToast("Collaboration updated") },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't update collaboration") },
+            )
+        }
+    }
+
+    /** Load a comment thread's replies page onto its parent comment. */
+    fun loadCommentReplies(parentId: String, token: String) {
+        viewModelScope.launch {
+            repository.fetchCommentsPage(token).fold(
+                onSuccess = { json ->
+                    if (json == null) return@fold
+                    val page = com.ytmrs.android.ui.components.parseCommentsPage(json)
+                    _ui.update { state ->
+                        state.copy(commentsItems = state.commentsItems.map { node ->
+                            if (node.id == parentId) node.copy(replies = node.replies + page.items, repliesToken = page.nextToken) else node
+                        })
+                    }
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't load replies") },
+            )
+        }
+    }
+
+    fun actOnComment(endpoint: String, bodyJson: String, thenReloadVideoId: String? = null) {
+        viewModelScope.launch {
+            repository.commentAction(endpoint, bodyJson).fold(
+                onSuccess = {
+                    if (thenReloadVideoId != null) {
+                        _ui.update { it.copy(commentsLoaded = false) }
+                        loadComments(thenReloadVideoId)
+                    }
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "That didn't go through") },
+            )
+        }
     }
 
     /** An unlinked album credit was tapped: resolve it from the song's own credits (#944). */
@@ -533,6 +1431,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     account = FfiAccountInfo(name = "", avatarUrl = null, signedIn = false),
                     library = null,
+                    podcasts = emptyList(),
+                    uploads = emptyList(),
+                    scopedResults = null,
+                    artist = null,
                 )
             }
             showToast("Signed out")
@@ -683,12 +1585,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun getString(id: Int, vararg args: Any): String = getApplication<Application>().getString(id, *args)
 
-    fun openTrackMenu(track: FfiTrack) {
-        _ui.update { it.copy(actionTrack = track) }
+    fun openTrackMenu(
+        track: FfiTrack,
+        playlistId: String? = null,
+        setId: String? = null,
+        beforeSetId: String? = null,
+        afterSetId: String? = null,
+    ) {
+        _ui.update {
+            it.copy(
+                actionTrack = track,
+                actionPlaylistId = playlistId,
+                actionSetId = setId,
+                actionBeforeSetId = beforeSetId,
+                actionAfterSetId = afterSetId,
+            )
+        }
     }
 
     fun dismissTrackMenu() {
-        _ui.update { it.copy(actionTrack = null) }
+        _ui.update {
+            it.copy(
+                actionTrack = null, actionPlaylistId = null, actionSetId = null,
+                actionBeforeSetId = null, actionAfterSetId = null,
+            )
+        }
+    }
+
+    /** Open a shared/opened link (deep links): play a song, or push its page. */
+    fun openLink(url: String) {
+        viewModelScope.launch {
+            repository.resolveLink(url).fold(
+                onSuccess = { link ->
+                    if (link == null) {
+                        showToast("Couldn't open that link")
+                        return@fold
+                    }
+                    when (link.kind) {
+                        FfiTargetKind.SONG -> {
+                            val track = link.track
+                            if (track != null) playTracksAndOpenNowPlaying(listOf(track), 0)
+                        }
+                        FfiTargetKind.ALBUM -> pushRoute(AppRoute.Collection(link.id, isAlbum = true, title = link.title))
+                        FfiTargetKind.PLAYLIST -> pushRoute(AppRoute.Collection(link.id, isAlbum = false, title = link.title))
+                        FfiTargetKind.ARTIST -> pushRoute(AppRoute.Artist(link.id, link.title))
+                        FfiTargetKind.MOOD -> {
+                            showToast("Couldn't open that link")
+                        }
+                    }
+                },
+                onFailure = { showToast("Couldn't open that link") },
+            )
+        }
+    }
+
+    /** A song's share link (Settings › Copy as YouTube links picks the host). */
+    fun songLink(videoId: String): String =
+        if (_ui.value.youtubeLinks) "https://www.youtube.com/watch?v=$videoId"
+        else "https://music.youtube.com/watch?v=$videoId"
+
+    fun openLinkUrl(url: String) {
+        val context = getApplication<android.app.Application>()
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 
     /** Fetch a playlist's whole track list as CSV or JSON (desktop #882), for the
@@ -715,6 +1678,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is AppRoute.Mood -> loadMood(r.params)
             is AppRoute.Collection -> loadCollection(r.id, r.isAlbum)
             is AppRoute.Artist -> loadArtist(r.id)
+            is AppRoute.SearchSection -> loadSearchSection(r.query, r.kind)
             AppRoute.Search -> submitSearch()
             AppRoute.Settings -> {}
         }

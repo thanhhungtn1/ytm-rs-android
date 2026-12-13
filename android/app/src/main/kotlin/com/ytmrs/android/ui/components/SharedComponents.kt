@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,8 +67,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RemoveCircle
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Favorite
@@ -100,7 +111,10 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -120,6 +134,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -176,6 +191,7 @@ import com.ytmrs.android.voice.initialVoiceLanguagePickerIndex
 import com.ytmrs.android.voice.voiceLanguagePickerOptions
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import uniffi.ytm_android_ffi.FfiCard
 import uniffi.ytm_android_ffi.FfiChip
 import uniffi.ytm_android_ffi.FfiPlaylistExport
@@ -928,7 +944,22 @@ fun YtmTrackActionSheet(
     onStartRadio: () -> Unit,
     onOpenAlbum: ((String, String) -> Unit)? = null,
     onOpenArtist: ((String, String) -> Unit)? = null,
+    vm: com.ytmrs.android.ui.MainViewModel? = null,
+    playlistId: String? = null,
+    setId: String? = null,
+    beforeSetId: String? = null,
+    afterSetId: String? = null,
 ) {
+    var showAddToPlaylist by remember(track.id) { mutableStateOf(false) }
+    var showCredits by remember(track.id) { mutableStateOf(false) }
+    var songSaved by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    var speedPinned by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    val sheetContext = LocalContext.current
+    LaunchedEffect(track.id, vm) {
+        if (vm == null) return@LaunchedEffect
+        vm.repository.fetchSongSaved(track.id).onSuccess { saved -> songSaved = saved }
+        vm.repository.fetchSpeedDialPinned("song", track.id).onSuccess { pinned -> speedPinned = pinned }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -994,8 +1025,426 @@ fun YtmTrackActionSheet(
                     onOpenArtist(artistId, track.artists); onDismiss()
                 }
             }
+            if (vm != null) {
+                SheetActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist", YtmTokens.Text) {
+                    showAddToPlaylist = true
+                }
+                if (songSaved != null) {
+                    SheetActionRow(
+                        if (songSaved == true) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircle,
+                        if (songSaved == true) "Saved to library" else "Save to library",
+                        YtmTokens.Text,
+                    ) {
+                        vm.saveSongToggle(track, songSaved != true) { saved -> songSaved = saved }
+                    }
+                }
+                if (speedPinned != null) {
+                    SheetActionRow(
+                        Icons.Rounded.PushPin,
+                        if (speedPinned == true) "Unpin from Speed dial" else "Pin to Speed dial",
+                        YtmTokens.Text,
+                    ) {
+                        val nowPinned = speedPinned != true
+                        vm.setSpeedDial("song", track.id, nowPinned)
+                        speedPinned = nowPinned
+                    }
+                }
+                SheetActionRow(Icons.Rounded.Info, "Song credits", YtmTokens.Text) {
+                    showCredits = true
+                }
+                SheetActionRow(Icons.Rounded.Share, "Share", YtmTokens.Text) {
+                    val link = vm.songLink(track.id)
+                    runCatching {
+                        sheetContext.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, link)
+                                },
+                                "Share",
+                            ),
+                        )
+                    }
+                    onDismiss()
+                }
+                if (playlistId != null && playlistId != "uploads" && setId != null) {
+                    SheetActionRow(Icons.Rounded.KeyboardArrowUp, "Move up", YtmTokens.Text) {
+                        vm.moveTrackInPlaylist(playlistId, setId, beforeSetId)
+                        onDismiss()
+                    }
+                    SheetActionRow(Icons.Rounded.KeyboardArrowDown, "Move down", YtmTokens.Text) {
+                        vm.moveTrackInPlaylist(playlistId, setId, afterSetId)
+                        onDismiss()
+                    }
+                    SheetActionRow(Icons.Rounded.RemoveCircle, "Remove from this playlist", YtmTokens.Text) {
+                        vm.removeFromPlaylistAction(playlistId, track, setId)
+                        onDismiss()
+                    }
+                }
+                if (playlistId == "uploads") {
+                    SheetActionRow(Icons.Rounded.Delete, "Delete upload", YtmTokens.Text) {
+                        vm.deleteUpload(track)
+                        onDismiss()
+                    }
+                }
+            }
         }
     }
+    if (vm != null && showAddToPlaylist) {
+        AddToPlaylistSheet(
+            vm = vm,
+            track = track,
+            onDismiss = { showAddToPlaylist = false },
+        )
+    }
+    if (vm != null && showCredits) {
+        SongCreditsDialog(
+            vm = vm,
+            track = track,
+            onDismiss = { showCredits = false },
+        )
+    }
+}
+
+/**
+ * Add this song to playlists, desktop-style: check as many as wanted, then Done applies
+ * (adds the newly checked, removes the newly unchecked) (#894). A new playlist can be
+ * made from the top row.
+ */
+@Composable
+fun AddToPlaylistSheet(
+    vm: com.ytmrs.android.ui.MainViewModel,
+    track: FfiTrack,
+    onDismiss: () -> Unit,
+) {
+    val uiState by vm.ui.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var checked by remember(track.id) { mutableStateOf<Set<String>?>(null) }
+    var initialChecked by remember(track.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var applying by remember { mutableStateOf(false) }
+    LaunchedEffect(track.id) {
+        vm.loadLibrary()
+        vm.repository.fetchPlaylistsWith(track.id).onSuccess { ids ->
+            checked = ids.toSet()
+            initialChecked = ids.toSet()
+        }
+    }
+    val playlists = uiState.library?.playlists.orEmpty()
+    var showNewPlaylist by remember { mutableStateOf(false) }
+    if (showNewPlaylist) {
+        NewPlaylistDialog(
+            accent = YtmTokens.AccentDefault,
+            onDismiss = { showNewPlaylist = false },
+            onCreate = { name ->
+                showNewPlaylist = false
+                vm.createPlaylistWithSong(name, track.id)
+                onDismiss()
+            },
+        )
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF515121A))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Add to playlist", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+            Text(track.title, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!uiState.account.signedIn) {
+                Text("Sign in to use playlists.", style = MaterialTheme.typography.bodyMedium, color = YtmTokens.TextDim)
+            } else if (checked == null) {
+                // (loading row below)
+            }
+            if (uiState.account.signedIn) {
+                OutlinedButton(onClick = { showNewPlaylist = true }) {
+                    Icon(Icons.Rounded.Add, null, tint = YtmTokens.Text, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("New playlist", color = YtmTokens.Text)
+                }
+            }
+            if (!uiState.account.signedIn) {
+                // signed-out note above already explains
+            } else if (checked == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = YtmTokens.TextDim)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Loading your playlists…", style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(playlists, key = { it.targetId }) { card ->
+                        val isChecked = card.targetId in checked.orEmpty()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(YtmTokens.CardShape)
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .clickable {
+                                    val now = checked.orEmpty()
+                                    checked = if (isChecked) now - card.targetId else now + card.targetId
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Checkbox(checked = isChecked, onCheckedChange = { on ->
+                                val now = checked.orEmpty()
+                                checked = if (on) now + card.targetId else now - card.targetId
+                            })
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(card.title, style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss) { Text("Cancel", color = YtmTokens.TextDim) }
+                Button(
+                    enabled = uiState.account.signedIn && checked != null && !applying,
+                    onClick = {
+                        val nowChecked = checked ?: return@Button
+                        applying = true
+                        scope.launch {
+                            // Apply on Done (desktop #894): add the newly checked,
+                            // remove the newly unchecked (resolving each set id).
+                            for (playlistId in nowChecked - initialChecked) {
+                                vm.repository.addToPlaylist(playlistId, listOf(track.id), "skip")
+                            }
+                            for (playlistId in initialChecked - nowChecked) {
+                                vm.repository.fetchCollection(playlistId, isAlbum = false).onSuccess { col ->
+                                    val idx = col.tracks.indexOfFirst { it.id == track.id }
+                                    if (idx >= 0) {
+                                        vm.repository.removeFromPlaylist(
+                                            playlistId,
+                                            listOf(track.id),
+                                            listOf(col.setIds.getOrNull(idx)),
+                                        )
+                                    }
+                                }
+                            }
+                            vm.showToast("Playlists updated")
+                            vm.loadLibrary()
+                            onDismiss()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = YtmTokens.Text, contentColor = Color.Black),
+                ) {
+                    Text(if (applying) "Applying…" else "Done")
+                }
+            }
+        }
+    }
+}
+
+/** A song's credits ("View song credits"), as YouTube Music lists them. */
+@Composable
+fun SongCreditsDialog(
+    vm: com.ytmrs.android.ui.MainViewModel,
+    track: FfiTrack,
+    onDismiss: () -> Unit,
+) {
+    var credits by remember(track.id) { mutableStateOf<List<uniffi.ytm_android_ffi.FfiCredit>?>(null) }
+    var failed by remember(track.id) { mutableStateOf(false) }
+    LaunchedEffect(track.id) {
+        vm.repository.fetchSongCredits(track.id).fold(
+            onSuccess = { credits = it },
+            onFailure = { failed = true },
+        )
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF515121A))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(18.dp)
+                .heightIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Song credits", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+            Text(
+                "${track.title} — ${track.artists}",
+                style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            when {
+                credits == null && !failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = YtmTokens.TextDim)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Loading credits…", style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim)
+                }
+                failed -> Text("Couldn't load the credits.", style = MaterialTheme.typography.bodyMedium, color = YtmTokens.TextDim)
+                credits.isNullOrEmpty() -> Text("No credits listed for this song.", style = MaterialTheme.typography.bodyMedium, color = YtmTokens.TextDim)
+                else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(credits.orEmpty(), key = { it.role }) { credit ->
+                        Column {
+                            Text(credit.role, style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+                            Text(credit.names.joinToString(", "), style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("Close", color = YtmTokens.TextDim) }
+            }
+        }
+    }
+}
+
+/** Sleep timer choices (desktop `player-sleep-*`): off, minutes, or end of song. */
+@Composable
+fun SleepTimerDialog(
+    vm: com.ytmrs.android.ui.MainViewModel,
+    playback: com.ytmrs.android.media.PlaybackState,
+    accent: Color,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF515121A))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("Sleep timer", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+            val remainingMins = remember(playback.sleepTimerEndsAtMs) {
+                if (playback.sleepTimerEndsAtMs > 0) ((playback.sleepTimerEndsAtMs - System.currentTimeMillis() + 59_999) / 60_000).toInt() else 0
+            }
+            val options = listOf(
+                "Off" to { vm.player.clearSleepTimer() },
+                "End of song" to { vm.player.setSleepAtSongEnd(true) },
+                "5 minutes" to { vm.player.setSleepTimerMinutes(5) },
+                "15 minutes" to { vm.player.setSleepTimerMinutes(15) },
+                "30 minutes" to { vm.player.setSleepTimerMinutes(30) },
+                "45 minutes" to { vm.player.setSleepTimerMinutes(45) },
+                "60 minutes" to { vm.player.setSleepTimerMinutes(60) },
+            )
+            for ((label, action) in options) {
+                val selected = when (label) {
+                    "Off" -> playback.sleepTimerEndsAtMs == 0L && !playback.sleepAtSongEnd
+                    "End of song" -> playback.sleepAtSongEnd
+                    else -> playback.sleepTimerEndsAtMs > 0L && remainingMins == label.substringBefore(' ').toIntOrNull()
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(YtmTokens.CardShape)
+                        .background(if (selected) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f))
+                        .clickable { action(); onDismiss() }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                    if (selected) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Playback speed, pitch and transpose (desktop Settings › Speed and effects). */
+@Composable
+fun SpeedEffectsDialog(
+    vm: com.ytmrs.android.ui.MainViewModel,
+    ui: com.ytmrs.android.ui.UiState,
+    accent: Color,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF515121A))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Speed and effects", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+            Text("Speed", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(50, 75, 90, 100, 110, 125, 150, 175, 200), key = { it }) { pct ->
+                    val selected = ui.speedPercent == pct
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
+                            .clickable { vm.setSpeedPercent(pct) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text("${pct / 100.0}×", style = MaterialTheme.typography.labelLarge, color = if (selected) Color.Black else YtmTokens.Text)
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Keep the pitch", style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                    Text("Off, the pitch follows the speed like a record", style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim)
+                }
+                androidx.compose.material3.Switch(checked = ui.keepPitch, onCheckedChange = vm::setKeepPitch)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Transpose", style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                    Text("${ui.transposeSemitones} semitones", style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim)
+                }
+                OutlinedButton(onClick = { vm.setTransposeSemitones(ui.transposeSemitones - 1) }) { Text("−") }
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(onClick = { vm.setTransposeSemitones(ui.transposeSemitones + 1) }) { Text("+") }
+            }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss) { Text("Close", color = YtmTokens.TextDim) }
+            }
+        }
+    }
+}
+
+/** An animated cover clip (Apple Music canvas) looping muted over the artwork. */
+@Composable
+fun CanvasCover(
+    clipUrl: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val exoPlayer = remember(clipUrl) {
+        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+            setMediaItem(androidx.media3.common.MediaItem.fromUri(clipUrl))
+            repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+            volume = 0f
+            prepare()
+            play()
+        }
+    }
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            runCatching { exoPlayer.stop(); exoPlayer.release() }
+        }
+    }
+    // No media3-ui PlayerView in this build: a TextureView surface, like YtmVideoSurface.
+    var textureView by remember { mutableStateOf<android.view.TextureView?>(null) }
+    DisposableEffect(exoPlayer, textureView) {
+        val tv = textureView
+        if (tv != null) exoPlayer.setVideoTextureView(tv)
+        onDispose { exoPlayer.clearVideoTextureView(tv) }
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { ctx ->
+            android.view.TextureView(ctx).also { tv -> textureView = tv }
+        },
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1682,6 +2131,15 @@ fun ScopedKaraokeLyricsView(
         onSeekMs = vm.player::seekTo,
         modifier = modifier,
         fontFamily = com.ytmrs.android.ui.theme.lyricsFontFamily(uiState.lyricsFont),
+        timingOffsetMs = uiState.lyricsOffsetMs,
+        wordTrimMs = uiState.lyricsWordTrimMs,
+        lineTrimMs = uiState.lyricsLineTrimMs,
+        textSizePercent = uiState.lyricsTextSizePercent,
+        lineWeight = uiState.lyricsLineWeight,
+        showRomanization = uiState.lyricsRomanization,
+        showTranslation = uiState.lyricsTranslation,
+        translationSizePercent = uiState.lyricsTranslationSizePercent,
+        onSelectSource = if (allowManualLyrics) vm.player::selectLyricsSource else null,
         onSearchLyricsClick = if (allowManualLyrics && track != null) ({ showLyricsSearch = true }) else null,
         onResetLyricsClick = if (allowManualLyrics && track != null) ({
             vm.player.clearCustomLyrics { res ->

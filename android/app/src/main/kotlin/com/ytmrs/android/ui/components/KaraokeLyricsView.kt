@@ -86,6 +86,16 @@ fun KaraokeLyricsView(
     fontFamily: FontFamily = InterFontFamily,
     onSearchLyricsClick: (() -> Unit)? = null,
     onResetLyricsClick: (() -> Unit)? = null,
+    /** Timing offsets in ms taken off the lyrics clock (positive shows lyrics later). */
+    timingOffsetMs: Int = 0,
+    wordTrimMs: Int = 0,
+    lineTrimMs: Int = 0,
+    textSizePercent: Int = 100,
+    lineWeight: String = "theme",
+    showRomanization: Boolean = true,
+    showTranslation: Boolean = true,
+    translationSizePercent: Int = 100,
+    onSelectSource: ((String) -> Unit)? = null,
 ) {
     if (loading && lyrics == null) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -122,7 +132,9 @@ fun KaraokeLyricsView(
 
     val isWordSynced = lyrics.syncKind == "syllable" || lyrics.syncKind == "word"
     val isPlain = lyrics.syncKind == "plain"
-    val rawClockMs = positionMs + if (isWordSynced) RICHSYNC_OFFSET_MS else LINE_OFFSET_MS
+    // Offsets are taken off the clock: positive shows lyrics later (desktop lyric_prefs).
+    val effectiveOffsetMs = timingOffsetMs + if (isWordSynced) wordTrimMs else lineTrimMs
+    val rawClockMs = positionMs + if (isWordSynced) RICHSYNC_OFFSET_MS else LINE_OFFSET_MS - effectiveOffsetMs
     // TV GPUs are weak: running the whole lyrics tree at the ~30fps position
     // cadence dominates frame time. Quantize the TV clock to 50ms steps so
     // ticks land at a steady 20fps and unchanged lines skip recomposition.
@@ -212,6 +224,11 @@ fun KaraokeLyricsView(
                 KaraokeLineItem(
                     line = line,
                     fontFamily = fontFamily,
+                    textSizePercent = textSizePercent,
+                    lineWeight = lineWeight,
+                    showRomanization = showRomanization,
+                    showTranslation = showTranslation,
+                    translationSizePercent = translationSizePercent,
                     isActive = isActive,
                     isPlain = isPlain,
                     // Only the active line reads the ticking clock. Passing a
@@ -235,10 +252,40 @@ fun KaraokeLyricsView(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
-                    Text(
-                        text = "Source: ${lyrics.sourceName}" + if (lyrics.custom) " (yours)" else "",
-                        style = MaterialTheme.typography.labelMedium.copy(color = YtmTokens.TextFaint),
-                    )
+                    var showSources by remember { mutableStateOf(false) }
+                    Box {
+                        Text(
+                            text = "Source: ${lyrics.sourceName}" + if (lyrics.custom) " (yours)" else "",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = YtmTokens.TextFaint,
+                                textDecoration = if (onSelectSource != null && lyrics.sources.size > 1) androidx.compose.ui.text.style.TextDecoration.Underline else null,
+                            ),
+                            modifier = if (onSelectSource != null && lyrics.sources.size > 1) {
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showSources = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        androidx.compose.material3.DropdownMenu(expanded = showSources, onDismissRequest = { showSources = false }) {
+                            for (source in lyrics.sources) {
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${source.sourceName} (${source.syncKind})" +
+                                                if (source.providerKey == lyrics.providerKey) " ✓" else "",
+                                        )
+                                    },
+                                    onClick = {
+                                        showSources = false
+                                        onSelectSource?.invoke(source.providerKey)
+                                    },
+                                )
+                            }
+                        }
+                    }
                     if (onSearchLyricsClick != null) {
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
@@ -314,6 +361,11 @@ internal fun findActiveLineIndex(lines: List<FfiLyricsLine>, clockMs: Long): Int
 private fun KaraokeLineItem(
     line: FfiLyricsLine,
     fontFamily: FontFamily,
+    textSizePercent: Int = 100,
+    lineWeight: String = "theme",
+    showRomanization: Boolean = true,
+    showTranslation: Boolean = true,
+    translationSizePercent: Int = 100,
     isActive: Boolean,
     isPlain: Boolean,
     clockMs: Long,
@@ -353,12 +405,22 @@ private fun KaraokeLineItem(
     // Bake the inactive dimming into the text color instead of layer alpha,
     // and drop the shadow and scale layers entirely.
     val inactiveDimmed = isTvMode && !isActive && !isPlain
-    val mainStyle = remember(isActive, isPlain, isTvMode, accent, fontFamily) {
+    val mainStyle = remember(isActive, isPlain, isTvMode, accent, fontFamily, textSizePercent, lineWeight) {
+        val scale = textSizePercent / 100f
+        val weightOverride = when (lineWeight) {
+            "light" -> FontWeight.Light
+            "regular" -> FontWeight.Normal
+            "medium" -> FontWeight.Medium
+            "semibold" -> FontWeight.SemiBold
+            "bold" -> FontWeight.Bold
+            "extra-bold" -> FontWeight.ExtraBold
+            else -> null
+        }
         TextStyle(
             fontFamily = fontFamily,
-            fontWeight = if (isActive || isPlain) FontWeight.Bold else FontWeight.SemiBold,
-            fontSize = if (isTvMode) 28.sp else 23.sp,
-            lineHeight = if (isTvMode) 36.sp else 30.sp,
+            fontWeight = weightOverride ?: if (isActive || isPlain) FontWeight.Bold else FontWeight.SemiBold,
+            fontSize = (if (isTvMode) 28.sp else 23.sp) * scale,
+            lineHeight = (if (isTvMode) 36.sp else 30.sp) * scale,
             color = if (inactiveDimmed) YtmTokens.Text.copy(alpha = 0.45f) else YtmTokens.Text,
             shadow = if (isActive && !isTvMode) Shadow(color = accent.copy(alpha = 0.45f), blurRadius = 14f) else null,
         )
@@ -417,22 +479,22 @@ private fun KaraokeLineItem(
             )
         }
 
-        if (!line.romanized.isNullOrBlank()) {
+        if (showRomanization && !line.romanized.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = line.romanized!!,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = if (isTvMode) 17.sp else 14.sp,
+                    fontSize = (if (isTvMode) 17.sp else 14.sp) * (translationSizePercent / 100f),
                     color = if (inactiveDimmed) YtmTokens.TextDim.copy(alpha = 0.45f) else YtmTokens.TextDim,
                 ),
             )
         }
-        if (!line.translated.isNullOrBlank()) {
+        if (showTranslation && !line.translated.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = line.translated!!,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = if (isTvMode) 16.sp else 13.sp,
+                    fontSize = (if (isTvMode) 16.sp else 13.sp) * (translationSizePercent / 100f),
                     color = if (inactiveDimmed) YtmTokens.TextFaint.copy(alpha = 0.45f) else YtmTokens.TextFaint,
                 ),
             )

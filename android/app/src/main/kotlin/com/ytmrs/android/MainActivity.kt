@@ -151,6 +151,28 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_SEARCH) {
             firstSpokenQuery(listOfNotNull(intent.getStringExtra(SearchManager.QUERY)))
                 ?.let(viewModel::onSpokenQuery)
+        } else if (intent?.action == Intent.ACTION_VIEW) {
+            intent.dataString?.let(viewModel::openLink)
+        }
+    }
+
+    /** Picture-in-picture for a playing music video (the player's PiP button, and
+     *  leaving the app while a fullscreen video plays). */
+    fun enterVideoPip() {
+        val playback = viewModel.playback.value
+        if (!playback.isShowingVideo) return
+        val ratio = playback.videoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
+        val params = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational((ratio * 1000).toInt().coerceAtLeast(1), 1000))
+            .build()
+        runCatching { enterPictureInPictureMode(params) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val playback = viewModel.playback.value
+        if (playback.isShowingVideo && playback.isPlaying && viewModel.ui.value.videoFullscreen) {
+            enterVideoPip()
         }
     }
 
@@ -182,7 +204,7 @@ class MainActivity : ComponentActivity() {
             val profile = rememberDeviceDisplayProfile()
             val isTv = profile.formFactor == DeviceFormFactor.Tv
 
-            val targetAccent = playback.art?.accentArgb?.let { Color(it.toInt()) } ?: YtmTokens.AccentDefault
+            val targetAccent = viewModel.accentColor()
             val accent by animateColorAsState(
                 targetValue = targetAccent,
                 // A full-tree accent tween is too expensive on TV; snap instead.
@@ -236,7 +258,7 @@ class MainActivity : ComponentActivity() {
             }
 
             CompositionLocalProvider(LocalSearchBarBounds provides searchBarBounds) {
-                YtmTheme(accent = accent) {
+                YtmTheme(accent = accent, appFont = ui.appFont) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -244,11 +266,11 @@ class MainActivity : ComponentActivity() {
                             .then(dismissSearchOnOutsideTap),
                     ) {
                     KawarpBackdrop(
-                        art = playback.art,
+                        art = if (ui.ambientLight) playback.art else null,
                         isPlaying = playback.isPlaying && !playback.isShowingVideo,
                         dim = if (ui.nowPlayingOpen) 0.85f else 0.48f,
-                        reduceMotion = ui.reduceMotion,
-                        animate = !isTv,
+                        reduceMotion = ui.reduceMotion || !ui.ambientLight,
+                        animate = !isTv && ui.ambientLight,
                         modifier = Modifier.fillMaxSize(),
                     )
 

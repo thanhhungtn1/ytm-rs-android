@@ -808,16 +808,25 @@ class PlayerController private constructor(
         refreshPrequeuedNextTrack()
     }
 
-    fun toggleCurrentLike() {
-        val track = _state.value.currentTrack ?: return
-        val nextLiked = !track.liked
-        updateTrackLiked(track.id, nextLiked)
+    /** Heart tap. Returns a message for the caller to toast (safe-likes hold hint). */
+    fun toggleCurrentLike(): String? {
+        val track = _state.value.currentTrack ?: return null
+        val likedNow = _state.value.rating == FfiSongRating.LIKE ||
+            (_state.value.rating == null && track.liked)
+        if (likedNow && repository.sessionStore.getHoldToRemoveLike()) {
+            return "Hold the heart to remove the like"
+        }
+        val next = !likedNow
+        updateTrackLiked(track.id, next)
+        _state.update { it.copy(rating = if (next) FfiSongRating.LIKE else FfiSongRating.INDIFFERENT) }
         scope.launch {
-            repository.rateTrack(track.id, nextLiked).onFailure {
+            repository.rateTrack(track.id, next).onFailure {
                 // The write didn't land: the heart goes back to how it was.
                 updateTrackLiked(track.id, track.liked)
+                _state.update { it.copy(rating = if (track.liked) FfiSongRating.LIKE else FfiSongRating.INDIFFERENT) }
             }
         }
+        return null
     }
 
     /**
@@ -1056,9 +1065,35 @@ class PlayerController private constructor(
         applyVolume()
     }
 
+    /** Autoplay toggled: drop a prequeued radio continuation, or queue one afresh. */
+    fun refreshPrequeueAfterAutoplayChange() {
+        if (!repository.sessionStore.getAutoplay()) {
+            prefetchJob?.cancel()
+            queuedNextIndex = null
+            queuedNextVideoStream = null
+            controller?.takeIf { it.isConnected }?.let { mc ->
+                while (mc.mediaItemCount > 1) mc.removeMediaItem(mc.mediaItemCount - 1)
+            }
+        } else {
+            refreshPrequeuedNextTrack()
+        }
+    }
+
+    fun clearCanvasClip() {
+        _state.update { it.copy(canvasClipUrl = null) }
+    }
+
+    /** Re-apply the current stream's normalization after the level setting changed. */
+    fun refreshNormalization() {
+        applyLoudness(lastLoudnessDb)
+    }
+
+    @Volatile private var lastLoudnessDb: Float? = null
+
     /** Normalization for a freshly resolved stream: cuts ride `player.volume`, boosts
      *  go to the service's LoudnessEnhancer (positive gain has no headroom in volume). */
     fun applyLoudness(loudnessDb: Float?) {
+        lastLoudnessDb = loudnessDb
         val mode = repository.sessionStore.getNormalization()
         if (mode == "off" || loudnessDb == null) {
             normDownFactor = 1f

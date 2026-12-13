@@ -329,6 +329,9 @@ class YtmRepository private constructor(context: Context) {
     suspend fun deleteUpload(entity: String): Result<Unit> =
         ioRun { uniffi.ytm_android_ffi.deleteUpload(entity) }
 
+    suspend fun fetchUploadEntityFor(videoId: String): Result<String?> =
+        ioRun { uniffi.ytm_android_ffi.fetchUploadEntity(videoId) }
+
     suspend fun uploadTrack(path: String): Result<Unit> =
         ioRun { uniffi.ytm_android_ffi.uploadTrack(path) }
 

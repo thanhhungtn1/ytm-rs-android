@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -58,11 +61,15 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -164,6 +172,7 @@ fun PhoneApp(
                                 AppRoute.Library -> "Library"
                                 is AppRoute.Collection -> r.title
                                 is AppRoute.Artist -> r.name
+                                is AppRoute.SearchSection -> r.kind.replaceFirstChar { it.titlecase() }
                                 AppRoute.Settings -> "Settings"
                             },
                             style = MaterialTheme.typography.titleLarge,
@@ -313,6 +322,11 @@ fun PhoneApp(
                 onStartRadio = { vm.startRadio(menuTrack) },
                 onOpenAlbum = { id, title -> vm.pushRoute(AppRoute.Collection(id, true, title)) },
                 onOpenArtist = { id, name -> vm.pushRoute(AppRoute.Artist(id, name)) },
+                vm = vm,
+                playlistId = ui.actionPlaylistId,
+                setId = ui.actionSetId,
+                beforeSetId = ui.actionBeforeSetId,
+                afterSetId = ui.actionAfterSetId,
             )
         }
     }
@@ -483,14 +497,22 @@ private fun PhoneNowPlayingSheet(
     onDismiss: () -> Unit,
 ) {
     val track = playback.currentTrack ?: return
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+    val uiState by vm.ui.collectAsStateWithLifecycle()
+    val pagerPages = listOf("Player", "Lyrics", "Up Next", "Related") + if (uiState.showComments) listOf("Comments") else emptyList()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagerPages.size })
     val coroutineScope = rememberCoroutineScope()
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val sheetOffset = remember { Animatable(0f) }
     var sideMenuOpen by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
 
-    KeepScreenOnEffect(enabled = playback.isShowingVideo)
+    LaunchedEffect(track.id, pagerState.currentPage) {
+        if (pagerPages.getOrNull(pagerState.currentPage) == "Related") vm.loadRelated(track.id)
+    }
+
+    KeepScreenOnEffect(enabled = uiState.keepScreenOn && (playback.isShowingVideo || playback.isPlaying))
 
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
@@ -549,7 +571,7 @@ private fun PhoneNowPlayingSheet(
                     .background(YtmTokens.GlassBar)
                     .padding(3.dp),
             ) {
-                listOf("Player", "Lyrics", "Up Next").forEachIndexed { idx, label ->
+                pagerPages.forEachIndexed { idx, label ->
                     val sel = pagerState.currentPage == idx
                     Box(
                         modifier = Modifier
@@ -635,6 +657,15 @@ private fun PhoneNowPlayingSheet(
                                                 .clip(YtmTokens.CoverShape)
                                                 .background(YtmTokens.GlassPanel),
                                         )
+                                        val canvasUrl = playback.canvasClipUrl
+                                        if (canvasUrl != null) {
+                                            com.ytmrs.android.ui.components.CanvasCover(
+                                                clipUrl = canvasUrl,
+                                                modifier = Modifier
+                                                    .size(coverSide)
+                                                    .clip(YtmTokens.CoverShape),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -660,7 +691,19 @@ private fun PhoneNowPlayingSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                IconButton(onClick = vm.player::toggleCurrentLike) {
+                                if (uiState.showDislikeButton) {
+                                    IconButton(onClick = { vm.player.onDislikeClicked() }) {
+                                        Icon(
+                                            if (playback.rating == uniffi.ytm_android_ffi.FfiSongRating.DISLIKE) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                                            contentDescription = "Dislike",
+                                            tint = if (playback.rating == uniffi.ytm_android_ffi.FfiSongRating.DISLIKE) accent else YtmTokens.TextDim,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    vm.player.toggleCurrentLike()?.let { vm.showToast(it) }
+                                }) {
                                     Icon(
                                         if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                         contentDescription = "Like",
@@ -688,7 +731,7 @@ private fun PhoneNowPlayingSheet(
                         )
                     }
                 }
-                else -> {
+                2 -> {
                     // Opens on the playing song and follows it as playback
                     // advances, until the listener scrolls away to browse.
                     val upNext = rememberUpNextListController(
@@ -697,7 +740,46 @@ private fun PhoneNowPlayingSheet(
                         queueSize = playback.queue.size,
                         visible = pagerState.currentPage == 2,
                     )
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(YtmTokens.GlassBar)
+                                    .clickable { showSleepDialog = true }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        playback.sleepAtSongEnd -> "Sleep: end of song"
+                                        playback.sleepTimerEndsAtMs > 0L -> {
+                                            val mins = ((playback.sleepTimerEndsAtMs - System.currentTimeMillis() + 59_999) / 60_000).toInt()
+                                            "Sleep: ${mins}m"
+                                        }
+                                        else -> "Sleep timer"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = YtmTokens.Text,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(YtmTokens.GlassBar)
+                                    .clickable { showSpeedDialog = true }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "Speed: ${uiState.speedPercent / 100.0}×",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = YtmTokens.Text,
+                                )
+                            }
+                        }
+                    Box(modifier = Modifier.weight(1f)) {
                         LazyColumn(
                             state = upNext.listState,
                             modifier = Modifier
@@ -712,9 +794,28 @@ private fun PhoneNowPlayingSheet(
                                 contentType = { _, _ -> "track-row" },
                             ) { idx, qTrack ->
                                 val isCurrent = idx == playback.currentIndex
+                                var dragOffsetY by remember(idx) { mutableFloatStateOf(0f) }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer { translationY = dragOffsetY }
+                                        .pointerInput(idx, playback.queue.size) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    dragOffsetY += amount.y
+                                                },
+                                                onDragEnd = {
+                                                    val stepPx = 64.dp.toPx()
+                                                    val steps = (dragOffsetY / stepPx).roundToInt()
+                                                    dragOffsetY = 0f
+                                                    if (steps != 0) {
+                                                        vm.player.moveQueueItem(idx, (idx + steps).coerceIn(0, playback.queue.lastIndex))
+                                                    }
+                                                },
+                                                onDragCancel = { dragOffsetY = 0f },
+                                            )
+                                        }
                                         .clip(YtmTokens.CardShape)
                                         .background(if (isCurrent) accent.copy(alpha = 0.16f) else Color.Transparent)
                                         .clickable { vm.player.jumpToQueueIndex(idx) }
@@ -764,6 +865,49 @@ private fun PhoneNowPlayingSheet(
                                 .padding(bottom = 12.dp),
                         )
                     }
+                    }
+                }
+                3 -> {
+                    if (uiState.relatedLoading && uiState.relatedShelves.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = accent)
+                        }
+                    } else if (uiState.relatedShelves.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Nothing related found",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = YtmTokens.TextDim,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                        ) {
+                            items(uiState.relatedShelves) { shelf ->
+                                com.ytmrs.android.ui.screens.ShelfSection(
+                                    shelf = shelf,
+                                    playback = playback,
+                                    accent = accent,
+                                    cardWidth = 160.dp,
+                                    onCardClick = { card -> vm.openCard(card, openNowPlaying = true) },
+                                    onPlayTrack = { tracks, idx -> vm.playTracksAndOpenNowPlaying(tracks, idx) },
+                                    onMoreTrack = vm::openTrackMenu,
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    com.ytmrs.android.ui.components.CommentsTab(
+                        vm = vm,
+                        ui = uiState,
+                        playback = playback,
+                        accent = accent,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
         }
@@ -806,6 +950,23 @@ private fun PhoneNowPlayingSheet(
             }
         }
     }
+    }
+
+    if (showSleepDialog) {
+        com.ytmrs.android.ui.components.SleepTimerDialog(
+            vm = vm,
+            playback = playback,
+            accent = accent,
+            onDismiss = { showSleepDialog = false },
+        )
+    }
+    if (showSpeedDialog) {
+        com.ytmrs.android.ui.components.SpeedEffectsDialog(
+            vm = vm,
+            ui = uiState,
+            accent = accent,
+            onDismiss = { showSpeedDialog = false },
+        )
     }
 
     if (showQualityDialog) {

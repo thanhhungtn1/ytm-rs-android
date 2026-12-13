@@ -276,6 +276,7 @@ private fun AppRoute.stableKey(): String = when (this) {
     is AppRoute.Mood -> "mood:$params"
     is AppRoute.Collection -> "collection:$id:$isAlbum"
     is AppRoute.Artist -> "artist:$id"
+    is AppRoute.SearchSection -> "search-section:${kind}:$query"
 }
 
 /**
@@ -291,7 +292,7 @@ private fun AppRoute.tvLandingKey(): String? = when (this) {
     is AppRoute.Collection -> "collection:play-all"
     is AppRoute.Artist -> "artist:play-top"
     AppRoute.Settings -> "settings:account-action"
-    AppRoute.Explore, AppRoute.Library, is AppRoute.Mood -> null
+    AppRoute.Explore, AppRoute.Library, is AppRoute.Mood, is AppRoute.SearchSection -> null
 }
 
 /**
@@ -1001,6 +1002,7 @@ private fun TvHeaderBar(
             AppRoute.Library -> "Library"
             is AppRoute.Collection -> r.title
             is AppRoute.Artist -> r.name
+            is AppRoute.SearchSection -> r.kind.replaceFirstChar { it.titlecase() }
             AppRoute.Settings -> "Settings"
         }
         Text(
@@ -1432,6 +1434,7 @@ private fun TvRouteBody(
         AppRoute.Library -> TvLibraryBody(vm, ui, playback, accent, onRequestSignIn)
         is AppRoute.Collection -> TvCollectionBody(vm, ui, playback, accent)
         is AppRoute.Artist -> TvArtistBody(vm, ui, playback, accent)
+        is AppRoute.SearchSection -> TvSearchSectionBody(vm, ui, playback, accent)
         AppRoute.Settings -> TvSettingsBody(vm, ui, playback, accent, onRequestSignIn)
     }
 }
@@ -2444,6 +2447,60 @@ private fun TvArtistBody(
                     Text("About", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
                     Spacer(Modifier.height(8.dp))
                     WikiCreditText(text = about)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvSearchSectionBody(
+    vm: MainViewModel,
+    ui: UiState,
+    playback: PlaybackState,
+    accent: Color,
+) {
+    if (ui.sectionLoading && ui.sectionTracks.isEmpty() && ui.sectionCards.isEmpty()) {
+        TvLoadingBox(accent)
+        return
+    }
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 32.dp),
+    ) {
+        if (ui.sectionCards.isNotEmpty()) {
+            item(key = "section-cards") {
+                TvCardRowSection("", ui.sectionCards, accent) { vm.openCard(it) }
+            }
+        }
+        itemsIndexed(
+            items = ui.sectionTracks,
+            key = { idx, track -> "section-${track.id}-$idx" },
+            contentType = { _, _ -> "track-row" },
+        ) { idx, track ->
+            TvTrackRow(
+                track = track,
+                index = idx + 1,
+                isPlaying = playback.currentTrack?.id == track.id,
+                accent = accent,
+                onClick = { playTrackAndOpenPlayer(vm, ui.sectionTracks, idx, playback.currentTrack?.id) },
+                onMore = { vm.openTrackMenu(track) },
+            )
+        }
+        if (ui.sectionTracks.isEmpty() && ui.sectionCards.isEmpty() && !ui.sectionLoading) {
+            item(key = "section-empty") {
+                Text("Nothing found", color = YtmTokens.TextDim)
+            }
+        }
+        if (ui.sectionContinuation != null) {
+            item(key = "section-more") {
+                TvActionPill(
+                    label = if (ui.sectionLoadingMore) "Loading…" else "Load more",
+                    icon = null,
+                    accent = accent,
+                    memoryKey = "section:load-more",
+                ) {
+                    vm.loadMoreSearchSection()
                 }
             }
         }

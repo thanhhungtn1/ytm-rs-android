@@ -44,6 +44,30 @@ object YtmTokens {
     val SearchPillShape = RoundedCornerShape(RadiusSearchPill)
 }
 
+/** Fixed accent choices (Settings › Accent color); "cover" follows the artwork. */
+val ACCENT_CHOICES: List<Pair<String, Long>> = listOf(
+    "red" to 0xFFFF3048,
+    "orange" to 0xFFFF8A3D,
+    "amber" to 0xFFFFB020,
+    "green" to 0xFF2FBF71,
+    "teal" to 0xFF14B8A6,
+    "blue" to 0xFF3D8BFF,
+    "purple" to 0xFF9B5CFF,
+    "pink" to 0xFFFF5CA8,
+)
+
+val ACCENT_LABELS: Map<String, String> = mapOf(
+    "cover" to "Cover art",
+    "red" to "Red",
+    "orange" to "Orange",
+    "amber" to "Amber",
+    "green" to "Green",
+    "teal" to "Teal",
+    "blue" to "Blue",
+    "purple" to "Purple",
+    "pink" to "Pink",
+)
+
 /** The lyrics font choices (Settings › Lyrics font, desktop #952): key, label, family. */
 val LyricsFontChoices: List<Pair<String, String>> = listOf(
     "inter" to "Inter",
@@ -68,44 +92,44 @@ val InterFontFamily = FontFamily(
     Font(R.font.inter_extrabold, FontWeight.ExtraBold),
 )
 
-private val YtmTypography = Typography(
+private fun ytmTypography(fontFamily: FontFamily) = Typography(
     headlineMedium = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         color = YtmTokens.Text,
     ),
     titleLarge = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         color = YtmTokens.Text,
     ),
     titleMedium = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
         lineHeight = 22.sp,
         color = YtmTokens.Text,
     ),
     bodyLarge = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp,
         color = YtmTokens.Text,
     ),
     bodyMedium = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         color = YtmTokens.TextDim,
     ),
     labelMedium = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -207,6 +231,7 @@ val YtmTvTypography = Typography(
 @Composable
 fun YtmTheme(
     accent: Color = YtmTokens.AccentDefault,
+    appFont: String = "inter",
     content: @Composable () -> Unit,
 ) {
     val colors = darkColorScheme(
@@ -223,7 +248,7 @@ fun YtmTheme(
     )
     MaterialTheme(
         colorScheme = colors,
-        typography = YtmTypography,
+        typography = ytmTypography(lyricsFontFamily(appFont)),
         content = content,
     )
 }
