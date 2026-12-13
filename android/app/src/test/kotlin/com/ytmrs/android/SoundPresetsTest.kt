@@ -22,8 +22,10 @@ class SoundPresetsTest {
         // Exact band centres take that band's gain.
         assertEquals(6f, SoundPresets.gainForFreq("bass-boost", 31), 0.001f)
         assertEquals(0f, SoundPresets.gainForFreq("bass-boost", 16000), 0.001f)
-        // Between centres, the nearer (log scale) wins: 90 Hz is nearer 62.5 than 125.
-        assertEquals(5f, SoundPresets.gainForFreq("bass-boost", 90), 0.001f)
+        // Between centres, the nearer (log scale) wins: 90 Hz is past the 62.5/125
+        // geometric mean (~88 Hz), so it takes the 125 Hz band's gain.
+        assertEquals(4f, SoundPresets.gainForFreq("bass-boost", 90), 0.001f)
+        assertEquals(5f, SoundPresets.gainForFreq("bass-boost", 80), 0.001f)
         assertEquals(4f, SoundPresets.gainForFreq("bass-boost", 110), 0.001f)
         assertTrue(SoundPresets.PRESETS.size == 10)
         assertTrue(SoundPresets.BANDS_HZ.size == 10)

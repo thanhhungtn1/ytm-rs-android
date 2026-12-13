@@ -4,6 +4,7 @@ import com.ytmrs.android.core.CreditPart
 import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.core.splitCredit
 import com.ytmrs.android.ui.mergeMadePlaylists
+import com.ytmrs.android.ui.parsePlaylistImport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,6 +88,32 @@ class TextFormattersTest {
         val (body, parts) = splitCredit("Just a bio.\nNo credit here.")
         assertEquals("Just a bio.\nNo credit here.", body)
         assertTrue(parts.isEmpty())
+    }
+
+    @Test
+    fun playlistImport_readsOurCsvExport() {
+        // The shape playlist_export::render_csv writes (BOM, quoted fields, CRLF).
+        val csv = "\uFEFFposition,title,artists,album,durationSeconds,videoId,url\r\n" +
+            "1,\"Tokyo, \"\"live\"\"\",\"Bjork, Sigur Ros\",\"\",125,\"abc12345678\",\"https://music.youtube.com/watch?v=abc12345678\"\r\n" +
+            "2,Plain title,Someone,,90,,\r\n"
+        val rows = parsePlaylistImport(csv)
+        assertEquals(2, rows.size)
+        assertEquals("Tokyo, \"live\"", rows[0].title)
+        assertEquals("Bjork, Sigur Ros", rows[0].artists)
+        assertEquals(125, rows[0].durationSecs)
+        assertEquals("abc12345678", rows[0].videoId)
+        assertEquals("Plain title", rows[1].title)
+        assertEquals(90, rows[1].durationSecs)
+        assertEquals(null, rows[1].videoId)
+    }
+
+    @Test
+    fun playlistImport_readsPlainTitleArtistCsv() {
+        val rows = parsePlaylistImport("title,artists,duration\n\"Song, One\",The Band,200\n")
+        assertEquals(1, rows.size)
+        assertEquals("Song, One", rows[0].title)
+        assertEquals("The Band", rows[0].artists)
+        assertEquals(200, rows[0].durationSecs)
     }
 
     private fun playlistCard(id: String) = FfiCard(

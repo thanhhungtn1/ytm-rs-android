@@ -162,11 +162,13 @@ class AutoLibraryTest {
                         card("Record", FfiTargetKind.ALBUM, "MP1"),
                     ),
                     tracks = listOf(track("a"), track("b")),
+                    releaseSource = null,
                 ),
                 FfiShelf(
                     title = "Shelf two",
                     cards = emptyList(),
                     tracks = listOf(track("b"), track("c")),
+                    releaseSource = null,
                 ),
             ),
             continuation = null,

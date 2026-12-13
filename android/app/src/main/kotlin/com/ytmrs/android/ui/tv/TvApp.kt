@@ -2307,6 +2307,32 @@ private fun TvLibraryBody(
     }
     val uploadContext = LocalContext.current
     val uploadScope = rememberCoroutineScope()
+    val importPlaylistLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            uploadScope.launch {
+                val picked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        var displayName = "Imported playlist"
+                        uploadContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) displayName = cursor.getString(idx) ?: displayName
+                            }
+                        }
+                        val bytes = uploadContext.contentResolver.openInputStream(uri)?.readBytes() ?: return@runCatching null
+                        if (bytes.size > 2 * 1024 * 1024) null else displayName to bytes.toString(Charsets.UTF_8)
+                    }.getOrNull()
+                }
+                if (picked != null) {
+                    vm.importPlaylistText(picked.first, picked.second)
+                } else {
+                    vm.showToast("Couldn't read that file")
+                }
+            }
+        }
+    }
     val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -2338,8 +2364,13 @@ private fun TvLibraryBody(
         contentPadding = PaddingValues(bottom = 32.dp),
     ) {
         item(key = "library-new-playlist") {
-            TvActionPill("New playlist", null, accent, memoryKey = "library:new-playlist") {
-                showCreatePlaylist = true
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvActionPill("New playlist", null, accent, memoryKey = "library:new-playlist") {
+                    showCreatePlaylist = true
+                }
+                TvActionPill("Import playlist", null, accent, memoryKey = "library:import-playlist") {
+                    importPlaylistLauncher.launch(arrayOf("text/*", "application/json", "text/csv"))
+                }
             }
         }
         if (lib.playlists.isNotEmpty()) {

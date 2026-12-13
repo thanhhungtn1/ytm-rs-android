@@ -78,6 +78,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RemoveCircle
 import androidx.compose.material.icons.rounded.Share
@@ -1903,6 +1904,7 @@ fun YtmFullscreenVideoOverlay(
     modifier: Modifier = Modifier,
 ) {
     KeepScreenOnEffect(enabled = true)
+    val pipContext = LocalContext.current
     var showHud by remember { mutableStateOf(true) }
     var showQualityDialog by remember { mutableStateOf(false) }
     val track = playback.currentTrack
@@ -1961,6 +1963,15 @@ fun YtmFullscreenVideoOverlay(
                                 liked = track.liked,
                                 accent = accent,
                                 onClick = vm.player::toggleCurrentLike,
+                            )
+                        }
+                        IconButton(onClick = {
+                            (pipContext as? com.ytmrs.android.MainActivity)?.enterVideoPip()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = "Picture in picture",
+                                tint = Color.White,
                             )
                         }
                         IconButton(onClick = onDismiss) {
@@ -2026,6 +2037,15 @@ fun YtmFullscreenVideoOverlay(
                                     vm.player.setSourceMode(mode)
                                     if (mode == MediaSourceMode.Song) onDismiss()
                                 },
+                            )
+                        }
+                        IconButton(onClick = {
+                            (pipContext as? com.ytmrs.android.MainActivity)?.enterVideoPip()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = "Picture in picture",
+                                tint = Color.White,
                             )
                         }
                         IconButton(onClick = onDismiss) {

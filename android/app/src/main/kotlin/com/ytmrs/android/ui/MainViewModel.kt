@@ -894,6 +894,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Import a playlist file (this app's CSV/JSON export, or a plain title/artist CSV):
+     * rows with a video id are taken as-is, the rest are matched by search (desktop
+     * transfer matching, duration-checked). Creates the playlist and adds what matched.
+     */
+    fun importPlaylistText(nameHint: String, text: String) {
+        if (!_ui.value.account.signedIn) {
+            showToast("Sign in to import playlists")
+            return
+        }
+        viewModelScope.launch {
+            val rows = parsePlaylistImport(text)
+            if (rows.isEmpty()) {
+                showToast("No songs found in that file")
+                return@launch
+            }
+            showToast("Importing ${rows.size} songs…")
+            val ids = mutableListOf<String>()
+            for (row in rows) {
+                val direct = row.videoId?.takeIf { it.length == 11 }
+                if (direct != null) {
+                    ids += direct
+                    continue
+                }
+                val query = listOf(row.title, row.artists).filter { it.isNotBlank() }.joinToString(" ")
+                if (query.isBlank()) continue
+                val songs = repository.searchAll(query).getOrNull()?.songs.orEmpty()
+                val match = songs.firstOrNull { song ->
+                    row.durationSecs == null || song.durationSecs == null ||
+                        kotlin.math.abs(song.durationSecs!!.toInt() - row.durationSecs) <= 5
+                } ?: songs.firstOrNull()
+                if (match != null) ids += match.id
+            }
+            if (ids.isEmpty()) {
+                showToast("No songs matched")
+                return@launch
+            }
+            val title = nameHint.substringBeforeLast('.').ifBlank { "Imported playlist" }
+            repository.createPlaylist(title, ids).fold(
+                onSuccess = {
+                    showToast("Imported ${ids.size} songs")
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Import failed") },
+            )
+        }
+    }
+
     fun setDownloadsOnMobileData(on: Boolean) {
         repository.sessionStore.setDownloadsOnMobileData(on)
         _ui.update { it.copy(downloadsOnMobileData = on) }
@@ -1769,6 +1817,97 @@ internal fun mergeSearchSuggestions(
         }
     }
     return result
+}
+
+/** One importable playlist row (title/artists/duration as written, video id when the file has one). */
+internal data class ImportRow(val title: String, val artists: String, val durationSecs: Int?, val videoId: String?)
+
+/** Parse our CSV/JSON playlist export (and plain title,artist CSVs) into import rows. */
+internal fun parsePlaylistImport(text: String): List<ImportRow> {
+    val trimmed = text.trim().trimStart('\uFEFF')
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        val root = runCatching { org.json.JSONObject(trimmed) }.getOrNull()
+        val tracks = root?.optJSONArray("tracks")
+        if (tracks != null) {
+            return buildList {
+                for (i in 0 until tracks.length()) {
+                    val t = tracks.optJSONObject(i) ?: continue
+                    val artistsValue = t.opt("artists")
+                    val artists = when (artistsValue) {
+                        is org.json.JSONArray -> (0 until artistsValue.length()).mapNotNull { artistsValue.optString(it).takeIf { s -> s.isNotBlank() } }.joinToString(", ")
+                        is String -> artistsValue
+                        else -> ""
+                    }
+                    add(
+                        ImportRow(
+                            title = t.optString("title"),
+                            artists = artists,
+                            durationSecs = if (t.isNull("durationSeconds")) null else t.optInt("durationSeconds").takeIf { it > 0 },
+                            videoId = t.optString("videoId").takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+    // CSV: quoted fields per our export (position,title,artists,album,durationSeconds,videoId,url);
+    // foreign files with fewer columns read as title,artists[,duration].
+    val rows = mutableListOf<ImportRow>()
+    var fields = mutableListOf<String>()
+    var field = StringBuilder()
+    var inQuotes = false
+    var sawAny = false
+    fun endField() {
+        fields += field.toString()
+        field = StringBuilder()
+    }
+    fun endRow() {
+        endField()
+        val cols = fields.map { it.trim().trimStart('\'') }
+        fields = mutableListOf()
+        if (cols.isEmpty() || cols.all { it.isBlank() }) return
+        if (cols.firstOrNull()?.lowercase() == "position" || cols.firstOrNull()?.lowercase() == "title") return
+        val hasVideoIdCol = cols.size >= 7
+        val titleIdx = if (hasVideoIdCol) 1 else 0
+        val artistsIdx = if (hasVideoIdCol) 2 else 1
+        val duration = cols.getOrNull(if (hasVideoIdCol) 4 else 2)?.toIntOrNull()
+        val videoId = cols.getOrNull(if (hasVideoIdCol) 5 else -1)?.takeIf { it.length == 11 }
+        val title = cols.getOrNull(titleIdx).orEmpty()
+        if (title.isNotBlank() || videoId != null) {
+            rows += ImportRow(title, cols.getOrNull(artistsIdx).orEmpty(), duration, videoId)
+        }
+    }
+    var i = 0
+    while (i < trimmed.length) {
+        val c = trimmed[i]
+        if (inQuotes) {
+            when {
+                c == '"' && i + 1 < trimmed.length && trimmed[i + 1] == '"' -> {
+                    field.append('"')
+                    i++
+                }
+                c == '"' -> inQuotes = false
+                else -> field.append(c)
+            }
+        } else {
+            when (c) {
+                '"' -> if (field.isEmpty()) inQuotes = true else field.append(c)
+                ',' -> endField()
+                '\n', '\r' -> {
+                    if (sawAny || field.isNotEmpty() || fields.isNotEmpty()) endRow()
+                    sawAny = false
+                    if (c == '\r' && i + 1 < trimmed.length && trimmed[i + 1] == '\n') i++
+                }
+                else -> {
+                    field.append(c)
+                    sawAny = true
+                }
+            }
+        }
+        i++
+    }
+    if (sawAny || field.isNotEmpty() || fields.isNotEmpty()) endRow()
+    return rows
 }
 
 /** How long a playlist made here is kept in the library's list when YouTube Music's own

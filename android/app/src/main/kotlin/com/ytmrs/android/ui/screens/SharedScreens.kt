@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
@@ -1101,6 +1102,32 @@ private fun LibraryScreenBody(
     }
     val uploadScope = rememberCoroutineScope()
     val uploadContext = LocalContext.current
+    val importPlaylistLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            uploadScope.launch {
+                val picked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        var displayName = "Imported playlist"
+                        uploadContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) displayName = cursor.getString(idx) ?: displayName
+                            }
+                        }
+                        val bytes = uploadContext.contentResolver.openInputStream(uri)?.readBytes() ?: return@runCatching null
+                        if (bytes.size > 2 * 1024 * 1024) null else displayName to bytes.toString(Charsets.UTF_8)
+                    }.getOrNull()
+                }
+                if (picked != null) {
+                    vm.importPlaylistText(picked.first, picked.second)
+                } else {
+                    vm.showToast("Couldn't read that file")
+                }
+            }
+        }
+    }
     val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -1163,13 +1190,17 @@ private fun LibraryScreenBody(
         when (tab) {
             "Playlists" -> item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(
-                        onClick = { showCreatePlaylist = true },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    ) {
-                        Icon(Icons.Rounded.Add, null, tint = YtmTokens.Text, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New playlist", color = YtmTokens.Text)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 16.dp)) {
+                        OutlinedButton(onClick = { showCreatePlaylist = true }) {
+                            Icon(Icons.Rounded.Add, null, tint = YtmTokens.Text, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New playlist", color = YtmTokens.Text)
+                        }
+                        OutlinedButton(onClick = { importPlaylistLauncher.launch(arrayOf("text/*", "application/json", "text/csv")) }) {
+                            Icon(Icons.Rounded.Upload, null, tint = YtmTokens.Text, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Import playlist", color = YtmTokens.Text)
+                        }
                     }
                     CardGridSection(lib.playlists, cardWidth, { card -> vm.openCard(card, openNowPlaying = true) })
                 }
