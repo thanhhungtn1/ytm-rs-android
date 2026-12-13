@@ -132,6 +132,10 @@ fun KaraokeLyricsView(
 
     val isWordSynced = lyrics.syncKind == "syllable" || lyrics.syncKind == "word"
     val isPlain = lyrics.syncKind == "plain"
+    // Narrow cover screens (Z Fold closed and the like): shrink lines so they don't
+    // wrap into slivers; the listener's size setting rides on top.
+    val widthScale = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 420f).coerceIn(0.72f, 1f)
+    val effectiveTextPercent = (textSizePercent * widthScale).toInt().coerceAtLeast(50)
     // Offsets are taken off the clock: positive shows lyrics later (desktop lyric_prefs).
     val effectiveOffsetMs = timingOffsetMs + if (isWordSynced) wordTrimMs else lineTrimMs
     val rawClockMs = positionMs + if (isWordSynced) RICHSYNC_OFFSET_MS else LINE_OFFSET_MS - effectiveOffsetMs
@@ -224,7 +228,7 @@ fun KaraokeLyricsView(
                 KaraokeLineItem(
                     line = line,
                     fontFamily = fontFamily,
-                    textSizePercent = textSizePercent,
+                    textSizePercent = effectiveTextPercent,
                     lineWeight = lineWeight,
                     showRomanization = showRomanization,
                     showTranslation = showTranslation,

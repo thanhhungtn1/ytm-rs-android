@@ -565,13 +565,22 @@ private fun PhoneNowPlayingSheet(
                 }
             }
 
-            Row(
+            // Scrollable pills: five tabs overflow a narrow cover screen (Z Fold closed),
+            // which used to push the selected pill off the edge.
+            val pillsState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(pagerState.currentPage) {
+                runCatching { pillsState.animateScrollToItem(pagerState.currentPage) }
+            }
+            androidx.compose.foundation.lazy.LazyRow(
+                state = pillsState,
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .clip(RoundedCornerShape(20.dp))
                     .background(YtmTokens.GlassBar)
                     .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                pagerPages.forEachIndexed { idx, label ->
+                itemsIndexed(pagerPages) { idx, label ->
                     val sel = pagerState.currentPage == idx
                     Box(
                         modifier = Modifier
@@ -580,7 +589,7 @@ private fun PhoneNowPlayingSheet(
                             .clickable {
                                 coroutineScope.launch { pagerState.animateScrollToPage(idx) }
                             }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
                     ) {
                         Text(
                             text = label,
@@ -588,6 +597,7 @@ private fun PhoneNowPlayingSheet(
                                 color = if (sel) YtmTokens.Bg else YtmTokens.TextDim,
                                 fontWeight = FontWeight.SemiBold,
                             ),
+                            maxLines = 1,
                         )
                     }
                 }

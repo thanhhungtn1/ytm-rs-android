@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.Dispatchers
@@ -709,7 +710,7 @@ private fun SearchScreenBody(
             item {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 ) {
                     for ((scope, label) in listOf("everywhere" to "Everywhere", "library" to "Your library", "uploads" to "Your uploads")) {
                         val selected = ui.searchScope == scope
@@ -1412,7 +1413,10 @@ private fun CollectionScreenBody(
                         maxLines = 2,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
                         Button(
                             onClick = { vm.playTracksAndOpenNowPlaying(col.tracks, 0) },
                             colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
@@ -1455,7 +1459,10 @@ private fun CollectionScreenBody(
                     }
                     if (col.owned && !col.isAlbum) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
                             OutlinedButton(onClick = { showEditPlaylist = true }) {
                                 Text("Edit", color = YtmTokens.Text)
                             }
