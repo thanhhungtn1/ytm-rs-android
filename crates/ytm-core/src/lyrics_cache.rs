@@ -13,6 +13,9 @@ use crate::lyrics::LyricsSet;
 
 /// Bumped when what an entry holds changes, so old entries read as misses.
 const VERSION: u32 = 1;
+/// Custom lyrics are the user's own data, not a disposable cache: they get their own
+/// version, so bumping the cache's never touches them.
+const CUSTOM_VERSION: u32 = 1;
 
 /// The folder's size, past which the least recently used entries go.
 const CAP: u64 = 50 * 1024 * 1024;
@@ -31,8 +34,17 @@ struct Entry {
     set: LyricsSet,
 }
 
+#[derive(Serialize, Deserialize)]
+struct CustomEntry {
+    version: u32,
+    video_id: String,
+    set: LyricsSet,
+}
+
 pub struct DiskCache {
     dir: PathBuf,
+    /// Persistent user-chosen or local-file lyrics; kept outside `dir` so `sweep` never evicts them.
+    custom_dir: PathBuf,
     /// How long lyrics that were found, and "no lyrics", are believed (seconds).
     ttl_found: u64,
     ttl_none: u64,
@@ -48,8 +60,8 @@ pub fn cacheable(all_ok: bool, duration: Option<u32>) -> bool {
 }
 
 impl DiskCache {
-    pub fn new(dir: PathBuf, ttl_found: u64, ttl_none: u64) -> Self {
-        Self { dir, ttl_found, ttl_none, writes: AtomicU32::new(0) }
+    pub fn new(dir: PathBuf, custom_dir: PathBuf, ttl_found: u64, ttl_none: u64) -> Self {
+        Self { dir, custom_dir, ttl_found, ttl_none, writes: AtomicU32::new(0) }
     }
 
     /// Trim an oversized folder; run once at startup, off the UI thread.
@@ -58,10 +70,61 @@ impl DiskCache {
         std::thread::spawn(move || this.sweep(crate::unix_secs()));
     }
 
-    fn file(&self, video_id: &str, netease: bool) -> Option<PathBuf> {
+    fn safe_video_id(video_id: &str) -> bool {
         // A video id is letters, digits, `-` and `_`: anything else never names a file.
-        let safe = !video_id.is_empty() && video_id.len() <= 32 && video_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        safe.then(|| self.dir.join(format!("{video_id}-{}.json.gz", u8::from(netease))))
+        !video_id.is_empty() && video_id.len() <= 32 && video_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
+
+    fn file(&self, video_id: &str, netease: bool) -> Option<PathBuf> {
+        Self::safe_video_id(video_id).then(|| self.dir.join(format!("{video_id}-{}.json.gz", u8::from(netease))))
+    }
+
+    fn custom_file(&self, video_id: &str) -> Option<PathBuf> {
+        Self::safe_video_id(video_id).then(|| self.custom_dir.join(format!("{video_id}.json.gz")))
+    }
+
+    /// Load user-saved custom lyrics for `video_id`, if any. Never expires, and a file that
+    /// can't be read is left alone: it's the user's own lyrics, not a cache to throw away.
+    pub fn load_custom(&self, video_id: &str) -> Option<LyricsSet> {
+        let path = self.custom_file(video_id)?;
+        let bytes = std::fs::read(&path).ok()?;
+        match decode_custom(&bytes) {
+            Some(e) if e.version == CUSTOM_VERSION && e.video_id == video_id => Some(e.set),
+            _ => {
+                log::warn!("lyrics custom: {video_id} unreadable or from another version, kept but not used");
+                None
+            }
+        }
+    }
+
+    /// Whether `video_id` has saved custom lyrics on disk.
+    pub fn has_custom(&self, video_id: &str) -> bool {
+        self.custom_file(video_id).is_some_and(|p| p.is_file())
+    }
+
+    /// Atomically save user-chosen custom lyrics for `video_id` outside the TTL/LRU cache.
+    pub fn save_custom(&self, video_id: &str, set: &LyricsSet) -> anyhow::Result<()> {
+        let path = self.custom_file(video_id).ok_or_else(|| anyhow::anyhow!("invalid video id"))?;
+        let entry = CustomEntry { version: CUSTOM_VERSION, video_id: video_id.to_owned(), set: set.clone() };
+        let bytes = encode_custom(&entry).ok_or_else(|| anyhow::anyhow!("failed to encode custom lyrics"))?;
+        std::fs::create_dir_all(&self.custom_dir)?;
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&tmp, &bytes)?;
+        std::fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+        log::info!("lyrics custom: saved {video_id} ({} sources, {} bytes)", set.sources.len(), bytes.len());
+        Ok(())
+    }
+
+    /// Remove any saved custom lyrics for `video_id`. None saved counts as removed.
+    pub fn clear_custom(&self, video_id: &str) -> std::io::Result<()> {
+        let Some(path) = self.custom_file(video_id) else { return Ok(()) };
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// The kept lyrics (`Some(empty)` for a kept "no lyrics"), unless there are none, they've
@@ -181,6 +244,19 @@ fn decode(bytes: &[u8]) -> Option<Entry> {
     serde_json::from_slice(&json).ok()
 }
 
+fn encode_custom(e: &CustomEntry) -> Option<Vec<u8>> {
+    let json = serde_json::to_vec(e).ok()?;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&json).ok()?;
+    gz.finish().ok()
+}
+
+fn decode_custom(bytes: &[u8]) -> Option<CustomEntry> {
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(bytes).read_to_end(&mut json).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,7 +268,9 @@ mod tests {
     fn cache(name: &str) -> DiskCache {
         let dir = std::env::temp_dir().join(format!("ytm-rs-lyrics-cache-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
-        DiskCache::new(dir, FOUND, NONE)
+        let custom = dir.join("custom");
+        let _ = std::fs::remove_dir_all(&custom);
+        DiskCache::new(dir, custom, FOUND, NONE)
     }
 
     fn set(text: &str) -> LyricsSet {
@@ -312,5 +390,23 @@ mod tests {
         c.sweep_to(FOUND + 1, u64::MAX);
         assert!(!c.file("newest", false).unwrap().exists());
         let _ = std::fs::remove_dir_all(&c.dir);
+    }
+
+    #[test]
+    fn custom_lyrics_roundtrip_and_survive_the_sweep() {
+        let c = cache("custom");
+        assert!(!c.has_custom("song1"));
+        assert!(c.load_custom("song1").is_none());
+        c.save_custom("song1", &set("mine")).unwrap();
+        assert!(c.has_custom("song1"));
+        assert_eq!(text(&c.load_custom("song1").unwrap()), "mine");
+        // The sweep only trims `dir`: custom lyrics are never evicted or expired.
+        c.sweep_to(u64::MAX, 0);
+        assert!(c.has_custom("song1"));
+        c.clear_custom("song1").unwrap();
+        assert!(!c.has_custom("song1"));
+        c.clear_custom("song1").unwrap();
+        assert!(c.save_custom("../escape", &set("x")).is_err());
+        let _ = std::fs::remove_dir_all(&c.custom_dir);
     }
 }

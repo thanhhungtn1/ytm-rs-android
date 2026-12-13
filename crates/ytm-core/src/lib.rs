@@ -578,7 +578,21 @@ impl CoreEngine {
         ytm::searched_song(&self.api, video, false).await
     }
 
-    pub async fn fetch_lyrics(&self, track: &model::Track) -> anyhow::Result<lyrics::LyricsSet> {
+    /// A song's lyrics and whether they are user-saved custom lyrics: saved ones win
+    /// over every automatic source.
+    pub async fn fetch_lyrics(&self, track: &model::Track) -> anyhow::Result<(lyrics::LyricsSet, bool)> {
+        let custom = tokio::task::spawn_blocking({
+            let (store, id) = (self.lyrics.clone(), track.id.clone());
+            move || store.load_custom(&id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(custom_set) = custom
+            && !custom_set.sources.is_empty()
+        {
+            return Ok((custom_set, true));
+        }
         let (bare_song, main_artist) = ytm::lyrics_names(track);
         let artist_line = track.artist_line();
         let query = lyrics::Query {
@@ -593,7 +607,57 @@ impl CoreEngine {
         let api = self.api.clone();
         let vid = track.id.clone();
         let yt = async move { ytm::lyrics(&api, &vid).await };
-        self.lyrics.fetch(&query, yt).await
+        Ok((self.lyrics.fetch(&query, yt).await?, false))
+    }
+
+    /// Lyrics from a manual search with user-supplied metadata (the Search lyrics dialog).
+    pub async fn search_manual_lyrics(&self, video_id: &str, title: &str, artist: &str, album: Option<&str>, duration: Option<u32>) -> anyhow::Result<lyrics::LyricsSet> {
+        self.lyrics.search_manual(video_id, title, artist, album, duration).await
+    }
+
+    /// Save user-chosen lyrics for a song.
+    pub async fn save_custom_lyrics(&self, video_id: &str, chosen: lyrics::Lyrics) -> anyhow::Result<lyrics::LyricsSet> {
+        let set = lyrics::LyricsSet { sources: vec![chosen], incomplete: false };
+        let store = self.lyrics.clone();
+        let id = video_id.to_owned();
+        let saved = set.clone();
+        tokio::task::spawn_blocking(move || store.save_custom(&id, &saved))
+            .await
+            .context("custom lyrics save task failed")??;
+        self.lyrics.invalidate_recent(video_id);
+        Ok(set)
+    }
+
+    /// Clear saved custom lyrics for a song and fetch automatic ones again.
+    pub async fn clear_custom_lyrics(&self, track: &model::Track) -> anyhow::Result<(lyrics::LyricsSet, bool)> {
+        let store = self.lyrics.clone();
+        let id = track.id.clone();
+        tokio::task::spawn_blocking(move || store.clear_custom(&id))
+            .await
+            .context("custom lyrics clear task failed")??;
+        self.lyrics.invalidate_recent(&track.id);
+        self.fetch_lyrics(track).await
+    }
+
+    /// Parse a user-supplied `.lrc`/plain-text file's contents into lyrics for a song.
+    /// Pure parsing, bounded by the caller's size cap; nothing is saved yet.
+    pub fn import_local_lyrics(text: &str, duration: Option<u32>) -> Option<lyrics::Lyrics> {
+        let song_ms = duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32;
+        lyrics::from_local_file(text, song_ms)
+    }
+
+    /// Make a playlist (from the New playlist dialog), optionally starting with songs.
+    pub async fn create_playlist(&self, title: &str, video_ids: &[String]) -> anyhow::Result<String> {
+        if video_ids.is_empty() {
+            ytm::create_playlist(&self.api, title, None).await
+        } else {
+            ytm::create_playlist_with(&self.api, title, video_ids).await
+        }
+    }
+
+    /// The profile an unlinked album credit names, from the song's own byline.
+    pub async fn song_artist(&self, video_id: &str, name: &str) -> anyhow::Result<Option<String>> {
+        ytm::song_artist(&self.api, video_id, name, self.signed_in()).await
     }
 
     pub async fn process_cover_art(&self, url: &str) -> anyhow::Result<art::ArtPayload> {
