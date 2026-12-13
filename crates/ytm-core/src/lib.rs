@@ -965,6 +965,13 @@ impl CoreEngine {
         ytm::delete_upload(&self.api, entity).await
     }
 
+    /// Upload an audio file to the account's uploads (Library › Uploads › Add).
+    /// The caller copies the picked file somewhere the core can read it first.
+    pub async fn upload_file(&self, path: &str) -> anyhow::Result<()> {
+        let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to upload music"))?;
+        session.upload(&self.http, std::path::Path::new(path)).await
+    }
+
     // ------------------------------------------------------------ playlists
 
     /// Add songs to a playlist. `mode`: `skip` (only missing ones), `add` (all, even

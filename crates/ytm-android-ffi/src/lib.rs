@@ -563,6 +563,19 @@ fn init_logging() {
     }
 }
 
+/// Choose the startup proxy (Settings › Proxy), then initialize as [`init_core`] does.
+/// Must be called before the first client is built; a change applies on restart.
+#[uniffi::export]
+pub fn set_startup_proxy(url: Option<String>) {
+    ytm_core::proxy::set_proxy_url(url);
+}
+
+/// NetEase lyrics are only asked while this is on (Settings › Lyrics sources).
+#[uniffi::export]
+pub fn set_netease_lyrics_enabled(on: bool) {
+    ytm_core::lyrics::set_netease_enabled(on);
+}
+
 #[uniffi::export]
 pub fn init_core(data_dir: String, cache_dir: String) -> Result<AndroidCoreInfo, AndroidCoreError> {
     init_logging();
@@ -1540,4 +1553,11 @@ pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<S
         }).collect(),
         None => lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect(),
     }
+}
+
+/// Upload an audio file (at a readable path) to the account's uploads.
+#[uniffi::export]
+pub fn upload_track(path: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.upload_file(&path)).map_err(err)
 }
