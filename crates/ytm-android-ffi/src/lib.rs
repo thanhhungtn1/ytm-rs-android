@@ -92,10 +92,18 @@ pub enum FfiTargetKind {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiLink {
+    pub name: String,
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiTrack {
     pub id: String,
     pub title: String,
     pub artists: String,
+    /// Every credited artist with its profile when linked; `artists` is the joined line.
+    pub artists_detail: Vec<FfiLink>,
     pub artist_id: Option<String>,
     pub album: Option<String>,
     pub album_id: Option<String>,
@@ -186,6 +194,9 @@ pub struct FfiCollection {
     pub thumb_url: Option<String>,
     pub mix_id: Option<String>,
     pub tracks: Vec<FfiTrack>,
+    /// By track row, the music video its credits link through (album rows swapped for
+    /// their song); empty/`None` means the track itself.
+    pub artist_credit_videos: Vec<Option<String>>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -193,6 +204,8 @@ pub struct FfiArtistPage {
     pub id: String,
     pub name: String,
     pub subscribers: Option<u64>,
+    pub monthly_audience: Option<u64>,
+    pub description: Option<String>,
     pub thumb_url: Option<String>,
     pub mix_id: Option<String>,
     pub top_songs: Vec<FfiTrack>,
@@ -235,6 +248,7 @@ pub struct FfiLyricsPart {
     pub text: String,
     pub start_ms: i32,
     pub end_ms: i32,
+    pub bg: bool,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -246,6 +260,18 @@ pub struct FfiLyricsLine {
     pub romanized: Option<String>,
     pub translated: Option<String>,
     pub instrumental: bool,
+    pub agent: Option<String>,
+}
+
+/// One lyrics source in a manual-search result, ready to save as custom lyrics.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiLyricsSourceResult {
+    pub provider_key: String,
+    pub source_name: String,
+    pub sync_kind: String,
+    pub lines: Vec<FfiLyricsLine>,
+    /// The first sung line, for the picker's preview.
+    pub preview: String,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -255,6 +281,11 @@ pub struct FfiLyricsResult {
     pub lines: Vec<FfiLyricsLine>,
     /// A lyrics source failed to answer, so a later look may find more.
     pub incomplete: bool,
+    /// These are the user's saved custom lyrics, not an automatic source's.
+    pub custom: bool,
+    pub provider_key: String,
+    /// Every source found, best first (the first is also `lines` above).
+    pub sources: Vec<FfiLyricsSourceResult>,
 }
 
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
@@ -325,6 +356,7 @@ fn map_track(t: &Track) -> FfiTrack {
         id: t.id.clone(),
         title: t.title.clone(),
         artists: t.artist_line(),
+        artists_detail: t.artists.iter().map(|a| FfiLink { name: a.name.clone(), id: a.id.clone() }).collect(),
         artist_id: t.first_artist_id().map(str::to_owned),
         album: t.album.as_ref().map(|a| a.name.clone()),
         album_id: t.album.as_ref().and_then(|a| a.id.clone()),
@@ -339,17 +371,20 @@ fn map_track(t: &Track) -> FfiTrack {
 }
 
 fn to_core_track(t: &FfiTrack) -> Track {
-    let artists = t
-        .artists
-        .split(", ")
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .enumerate()
-        .map(|(idx, name)| model::Link {
-            name: name.to_owned(),
-            id: if idx == 0 { t.artist_id.clone() } else { None },
-        })
-        .collect();
+    let artists = if t.artists_detail.is_empty() {
+        t.artists
+            .split(", ")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .enumerate()
+            .map(|(idx, name)| model::Link {
+                name: name.to_owned(),
+                id: if idx == 0 { t.artist_id.clone() } else { None },
+            })
+            .collect()
+    } else {
+        t.artists_detail.iter().map(|a| model::Link { name: a.name.clone(), id: a.id.clone() }).collect()
+    };
     let album = t.album.as_ref().map(|name| model::Link {
         name: name.clone(),
         id: t.album_id.clone(),
@@ -628,6 +663,7 @@ pub fn fetch_collection(id: String, is_album: bool) -> Result<FfiCollection, And
     let c = core()?;
     let col = c.runtime().block_on(c.collection(&id, is_album)).map_err(err)?;
     let subtitle = col.byline();
+    let artist_credit_videos: Vec<Option<String>> = (0..col.tracks.len()).map(|i| Some(col.artist_credit_video(i, &col.tracks[i].id).to_owned())).collect();
     Ok(FfiCollection {
         id: col.id,
         is_album: col.is_album,
@@ -637,6 +673,7 @@ pub fn fetch_collection(id: String, is_album: bool) -> Result<FfiCollection, And
         thumb_url: best_thumb(&col.thumbs, 720),
         mix_id: col.mix,
         tracks: col.tracks.iter().map(map_track).collect(),
+        artist_credit_videos,
     })
 }
 
@@ -672,6 +709,8 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
         id: page.id,
         name: page.name,
         subscribers: page.subscribers,
+        monthly_audience: page.monthly_audience,
+        description: page.description,
         thumb_url: best_thumb(&page.banner, 1080),
         mix_id: page.mix,
         top_songs: page.top.iter().map(map_track).collect(),
@@ -760,22 +799,18 @@ pub fn find_song_version(video: FfiTrack) -> Result<Option<FfiTrack>, AndroidCor
     Ok(song.as_ref().map(map_track))
 }
 
-#[uniffi::export]
-pub fn fetch_lyrics(track: FfiTrack) -> Result<Option<FfiLyricsResult>, AndroidCoreError> {
-    let c = core()?;
-    let core_track = to_core_track(&track);
-    let set = c.runtime().block_on(c.fetch_lyrics(&core_track)).map_err(err)?;
-    let Some(best) = set.sources.first() else {
-        return Ok(None);
-    };
-    let sync_kind = match best.provider.sync() {
+fn sync_kind_name(provider: ytm_core::lyrics::Provider) -> String {
+    match provider.sync() {
         SyncKind::Syllable => "syllable",
         SyncKind::Word => "word",
         SyncKind::Line => "line",
         SyncKind::Unsynced => "plain",
     }
-    .to_owned();
-    let lines = best
+    .to_owned()
+}
+
+fn map_lyrics_lines(lyrics: &ytm_core::lyrics::Lyrics) -> Vec<FfiLyricsLine> {
+    lyrics
         .lines
         .iter()
         .map(|l| FfiLyricsLine {
@@ -789,19 +824,148 @@ pub fn fetch_lyrics(track: FfiTrack) -> Result<Option<FfiLyricsResult>, AndroidC
                     text: p.text.clone(),
                     start_ms: p.start,
                     end_ms: p.start + p.dur,
+                    bg: p.bg,
                 })
                 .collect(),
             romanized: l.romanization.clone(),
             translated: l.translations.first().map(|(_, t)| t.clone()),
             instrumental: l.instrumental,
+            agent: l.agent.clone(),
+        })
+        .collect()
+}
+
+fn map_lyrics_source(lyrics: &ytm_core::lyrics::Lyrics) -> FfiLyricsSourceResult {
+    FfiLyricsSourceResult {
+        provider_key: lyrics.provider.key().to_owned(),
+        source_name: lyrics.provider.name().to_owned(),
+        sync_kind: sync_kind_name(lyrics.provider),
+        preview: lyrics
+            .lines
+            .iter()
+            .find(|l| !l.instrumental && !l.text.trim().is_empty())
+            .map(|l| l.text.clone())
+            .unwrap_or_default(),
+        lines: map_lyrics_lines(lyrics),
+    }
+}
+
+fn map_lyrics_result(set: &ytm_core::lyrics::LyricsSet, custom: bool) -> Option<FfiLyricsResult> {
+    let best = set.sources.first()?;
+    Some(FfiLyricsResult {
+        source_name: best.provider.name().to_owned(),
+        sync_kind: sync_kind_name(best.provider),
+        lines: map_lyrics_lines(best),
+        incomplete: set.incomplete,
+        custom,
+        provider_key: best.provider.key().to_owned(),
+        sources: set.sources.iter().map(map_lyrics_source).collect(),
+    })
+}
+
+/// Rebuild a chosen source's lyrics (from a search result or an import) to save as custom.
+fn lyrics_from_source(source: &FfiLyricsSourceResult) -> Result<ytm_core::lyrics::Lyrics, AndroidCoreError> {
+    let provider = ytm_core::lyrics::Provider::from_pin_key(&source.provider_key)
+        .ok_or_else(|| AndroidCoreError::RequestFailed { reason: format!("unknown lyrics source: {}", source.provider_key) })?;
+    let lines = source
+        .lines
+        .iter()
+        .map(|l| ytm_core::lyrics::Line {
+            start: l.start_ms,
+            dur: l.end_ms.saturating_sub(l.start_ms),
+            text: l.text.clone(),
+            parts: l
+                .parts
+                .iter()
+                .map(|p| ytm_core::lyrics::Part {
+                    start: p.start_ms,
+                    dur: p.end_ms.saturating_sub(p.start_ms),
+                    text: p.text.clone(),
+                    bg: p.bg,
+                })
+                .collect(),
+            agent: l.agent.clone(),
+            instrumental: l.instrumental,
+            translations: l.translated.as_ref().map(|t| (String::new(), t.clone())).into_iter().collect(),
+            romanization: l.romanized.clone(),
+            timed_roman: vec![],
         })
         .collect();
-    Ok(Some(FfiLyricsResult {
-        source_name: best.provider.name().to_owned(),
-        sync_kind,
-        lines,
-        incomplete: set.incomplete,
-    }))
+    ytm_core::lyrics::Lyrics::assembled(provider, lines)
+        .ok_or_else(|| AndroidCoreError::RequestFailed { reason: "the chosen lyrics have no lines".to_owned() })
+}
+
+#[uniffi::export]
+pub fn fetch_lyrics(track: FfiTrack) -> Result<Option<FfiLyricsResult>, AndroidCoreError> {
+    let c = core()?;
+    let core_track = to_core_track(&track);
+    let (set, custom) = c.runtime().block_on(c.fetch_lyrics(&core_track)).map_err(err)?;
+    Ok(map_lyrics_result(&set, custom))
+}
+
+/// Search every lyrics source with the listener's own metadata (wrong automatic match,
+/// or none). Nothing is saved: pick a result with `save_custom_lyrics`.
+#[uniffi::export]
+pub fn search_manual_lyrics(video_id: String, title: String, artist: String, album: Option<String>, duration_secs: Option<u32>) -> Result<Vec<FfiLyricsSourceResult>, AndroidCoreError> {
+    let c = core()?;
+    let set = c
+        .runtime()
+        .block_on(c.search_manual_lyrics(&video_id, &title, &artist, album.as_deref(), duration_secs))
+        .map_err(err)?;
+    Ok(set.sources.iter().map(map_lyrics_source).collect())
+}
+
+/// Save a chosen lyrics source (or an imported file's) as this song's custom lyrics.
+#[uniffi::export]
+pub fn save_custom_lyrics(video_id: String, source: FfiLyricsSourceResult) -> Result<FfiLyricsResult, AndroidCoreError> {
+    let c = core()?;
+    let chosen = lyrics_from_source(&source)?;
+    let set = c.runtime().block_on(c.save_custom_lyrics(&video_id, chosen)).map_err(err)?;
+    map_lyrics_result(&set, true).ok_or_else(|| AndroidCoreError::RequestFailed { reason: "no lyrics to save".to_owned() })
+}
+
+/// Parse a user-picked `.lrc`/plain-text file and save it as this song's custom lyrics.
+#[uniffi::export]
+pub fn import_custom_lyrics(video_id: String, text: String, duration_secs: Option<u32>) -> Result<FfiLyricsResult, AndroidCoreError> {
+    // A lyrics file is text, not a payload: refuse anything absurd before parsing.
+    const MAX_IMPORT_BYTES: usize = 512 * 1024;
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(AndroidCoreError::RequestFailed { reason: "lyrics file is too large".to_owned() });
+    }
+    let c = core()?;
+    let parsed = CoreEngine::import_local_lyrics(&text, duration_secs)
+        .ok_or_else(|| AndroidCoreError::RequestFailed { reason: "no lyrics found in that file".to_owned() })?;
+    let set = c.runtime().block_on(c.save_custom_lyrics(&video_id, parsed)).map_err(err)?;
+    map_lyrics_result(&set, true).ok_or_else(|| AndroidCoreError::RequestFailed { reason: "no lyrics to save".to_owned() })
+}
+
+/// Forget this song's custom lyrics and fetch the automatic ones again.
+#[uniffi::export]
+pub fn clear_custom_lyrics(track: FfiTrack) -> Result<Option<FfiLyricsResult>, AndroidCoreError> {
+    let c = core()?;
+    let core_track = to_core_track(&track);
+    let (set, custom) = c.runtime().block_on(c.clear_custom_lyrics(&core_track)).map_err(err)?;
+    Ok(map_lyrics_result(&set, custom))
+}
+
+/// Parse a user-typed duration (`mm:ss`, `h:mm:ss`, or seconds); `None` when invalid.
+#[uniffi::export]
+pub fn parse_lyrics_duration(input: String) -> Option<u32> {
+    ytm_core::lyrics::parse_duration_input(&input)
+}
+
+/// Make a playlist, optionally starting with these songs. Returns its id.
+#[uniffi::export]
+pub fn create_playlist(title: String, video_ids: Vec<String>) -> Result<String, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.create_playlist(&title, &video_ids)).map_err(err)
+}
+
+/// The profile an unlinked album credit names, from the song's own credits.
+#[uniffi::export]
+pub fn resolve_song_artist(video_id: String, name: String) -> Result<Option<String>, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.song_artist(&video_id, &name)).map_err(err)
 }
 
 #[uniffi::export]
