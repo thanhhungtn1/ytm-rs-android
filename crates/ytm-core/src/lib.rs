@@ -237,10 +237,11 @@ impl CoreEngine {
 
     pub async fn explore(&self) -> anyhow::Result<ExploreFeed> {
         let auth = self.signed_in();
-        let (charts, new, moods) = tokio::join!(
+        let (charts, new, moods, preferred) = tokio::join!(
             ytm::charts(&self.api),
             ytm::new_albums(&self.api, auth),
             ytm::moods(&self.api, auth),
+            self.preferred_artist_ids(auth),
         );
         let charts = charts.unwrap_or(ytm::Charts {
             top: Vec::new(),
@@ -248,11 +249,41 @@ impl CoreEngine {
             artists: Vec::new(),
         });
         Ok(ExploreFeed {
-            new_albums: new.unwrap_or_default(),
+            // New albums by charting or preferred artists, deduped (desktop `popular_new_albums`).
+            new_albums: popular_new_albums(&new.unwrap_or_default(), &charts.artists, &preferred),
             charts_playlists: charts.playlists,
             charts_top: charts.top,
             moods: moods.unwrap_or_default(),
         })
+    }
+
+    /// Artists the listener's Home suggests (desktop `preferred_artist_ids`): every
+    /// linked artist on the account's own shelves and all but Quick picks.
+    async fn preferred_artist_ids(&self, auth: bool) -> Vec<String> {
+        let mut ids = std::collections::HashSet::new();
+        let Ok(home) = ytm::home(&self.api, None, auth).await else { return Vec::new() };
+        let picks = model::quick_picks(&home.shelves, &self.api.locale().hl);
+        for (i, shelf) in home.shelves.iter().enumerate() {
+            if !shelf.own && picks != Some(i) {
+                continue;
+            }
+            match &shelf.kind {
+                model::ShelfKind::Cards(cards) => {
+                    for card in cards {
+                        ids.extend(card.links.iter().filter_map(|link| link.id.clone()));
+                        if let model::Target::Song(track) = &card.target {
+                            ids.extend(track.artists.iter().filter_map(|artist| artist.id.clone()));
+                        }
+                    }
+                }
+                model::ShelfKind::Songs { tracks, .. } => {
+                    for track in tracks {
+                        ids.extend(track.artists.iter().filter_map(|artist| artist.id.clone()));
+                    }
+                }
+            }
+        }
+        ids.into_iter().collect()
     }
 
     pub async fn mood(&self, params: &str) -> anyhow::Result<ytm::MoodPage> {
@@ -1129,6 +1160,25 @@ impl CoreEngine {
     }
 }
 
+/// New albums by charting or preferred artists, deduped, at most 16 (desktop
+/// `popular_new_albums` in `src/backend.rs`).
+fn popular_new_albums(albums: &[model::Card], ranked_artists: &[String], preferred_artists: &[String]) -> Vec<model::Card> {
+    let chart_ids: std::collections::HashSet<&str> = ranked_artists.iter().chain(preferred_artists).map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::new();
+    albums
+        .iter()
+        .filter(|album| album.links.iter().any(|a| a.id.as_deref().is_some_and(|id| chart_ids.contains(id))))
+        .filter(|album| {
+            seen.insert(match &album.target {
+                model::Target::Album(id) => id.as_str(),
+                _ => album.title.as_str(),
+            })
+        })
+        .take(16)
+        .cloned()
+        .collect()
+}
+
 fn speed_dial_target(kind: &str, id: &str) -> model::Target {
     match kind {
         "album" => model::Target::Album(id.to_owned()),
@@ -1209,6 +1259,29 @@ mod tests {
         assert!(!should_prefer_hls(2160, true, 1080, 2160));
         // No HLS falls back to adaptive
         assert!(!should_prefer_hls(0, false, 0, 1080));
+    }
+
+    #[test]
+    fn popular_new_albums_keeps_charting_and_preferred_deduped() {
+        let album = |id: &str, artist: &str| model::Card {
+            title: format!("Album {id}"),
+            subtitle: String::new(),
+            thumbs: vec![],
+            target: model::Target::Album(id.into()),
+            round: false,
+            links: vec![model::Link { name: artist.into(), id: Some(artist.into()) }],
+            album: None,
+        };
+        let albums = vec![
+            album("b1", "charted"),
+            album("b2", "stranger"),
+            album("b1", "charted"), // duplicate id
+            album("b3", "preferred"),
+        ];
+        let kept = popular_new_albums(&albums, &["charted".into()], &["preferred".into()]);
+        assert_eq!(kept.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Album b1", "Album b3"]);
+        // Nobody ranked or preferred: nothing is "popular" (as desktop shows it).
+        assert!(popular_new_albums(&albums, &[], &[]).is_empty());
     }
 
     #[test]

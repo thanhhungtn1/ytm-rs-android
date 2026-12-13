@@ -150,12 +150,32 @@ pub struct FfiReleaseSource {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiMood {
+    pub title: String,
+    pub params: String,
+    pub color_argb: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiMoodGroup {
+    pub title: String,
+    pub moods: Vec<FfiMood>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiShelf {
     pub title: String,
     pub cards: Vec<FfiCard>,
     pub tracks: Vec<FfiTrack>,
     /// An artist release shelf's next-page source, when it has more releases.
     pub release_source: Option<FfiReleaseSource>,
+    /// Small line above the title ("GRAPE JUICE" on Listen again).
+    pub strapline: Option<String>,
+    pub strap_thumb_url: Option<String>,
+    /// Listen again: its thumbnail is the account's own channel.
+    pub own: bool,
+    /// The speed dial shelf: drawn in two rows.
+    pub speed_dial: bool,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -249,7 +269,7 @@ pub struct FfiExploreFeed {
     pub new_releases: Vec<FfiCard>,
     pub charts_songs: Vec<FfiTrack>,
     pub charts_playlists: Vec<FfiCard>,
-    pub moods: Vec<FfiChip>,
+    pub moods: Vec<FfiMoodGroup>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -535,19 +555,19 @@ fn map_card(c: &Card) -> FfiCard {
 }
 
 fn map_shelf(s: &Shelf) -> FfiShelf {
-    match &s.kind {
-        ShelfKind::Cards(cards) => FfiShelf {
-            title: s.title.clone(),
-            cards: cards.iter().map(map_card).collect(),
-            tracks: Vec::new(),
-            release_source: None,
-        },
-        ShelfKind::Songs { tracks, .. } => FfiShelf {
-            title: s.title.clone(),
-            cards: Vec::new(),
-            tracks: tracks.iter().map(map_track).collect(),
-            release_source: None,
-        },
+    let (cards, tracks) = match &s.kind {
+        ShelfKind::Cards(cards) => (cards.iter().map(map_card).collect(), Vec::new()),
+        ShelfKind::Songs { tracks, .. } => (Vec::new(), tracks.iter().map(map_track).collect()),
+    };
+    FfiShelf {
+        title: s.title.clone(),
+        cards,
+        tracks,
+        release_source: None,
+        strapline: s.strapline.clone(),
+        strap_thumb_url: s.strap_thumb.as_deref().map(|u| model::sized(u, 176)),
+        own: s.own,
+        speed_dial: s.speed_dial,
     }
 }
 
@@ -691,11 +711,13 @@ pub fn fetch_explore() -> Result<FfiExploreFeed, AndroidCoreError> {
     let moods = feed
         .moods
         .into_iter()
-        .flat_map(|g| g.moods.into_iter())
-        .map(|m| FfiChip {
-            title: m.title,
-            params: Some(m.params),
-            selected: false,
+        .map(|g| FfiMoodGroup {
+            title: g.title,
+            moods: g
+                .moods
+                .into_iter()
+                .map(|m| FfiMood { title: m.title, params: m.params, color_argb: m.color })
+                .collect(),
         })
         .collect();
     Ok(FfiExploreFeed {
@@ -815,6 +837,10 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
                 cards: rel.cards.iter().map(map_card).collect(),
                 tracks: Vec::new(),
                 release_source,
+                strapline: None,
+                strap_thumb_url: None,
+                own: false,
+                speed_dial: false,
             });
         }
     }
@@ -824,6 +850,10 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
             cards: page.playlists.iter().map(map_card).collect(),
             tracks: Vec::new(),
             release_source: None,
+            strapline: None,
+            strap_thumb_url: None,
+            own: false,
+            speed_dial: false,
         });
     }
     if !page.similar.is_empty() {
@@ -832,6 +862,10 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
             cards: page.similar.iter().map(map_card).collect(),
             tracks: Vec::new(),
             release_source: None,
+            strapline: None,
+            strap_thumb_url: None,
+            own: false,
+            speed_dial: false,
         });
     }
     Ok(FfiArtistPage {

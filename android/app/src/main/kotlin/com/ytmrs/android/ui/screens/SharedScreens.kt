@@ -374,16 +374,45 @@ fun ShelfSection(
     footer: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (shelf.title.isNotBlank()) {
+        // Strapline eyebrow + channel thumb, suppressed on the account's own shelf
+        // (desktop `shelf_header` with `own`).
+        val strap = if (shelf.own) null else shelf.strapline
+        val strapThumb = if (shelf.own) null else shelf.strapThumbUrl
+        if (shelf.title.isNotBlank() || strap != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 16.dp),
             ) {
-                Text(
-                    text = shelf.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
+                if (strapThumb != null) {
+                    AsyncImage(
+                        model = strapThumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(YtmTokens.GlassPanel),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    if (strap != null) {
+                        Text(
+                            text = strap,
+                            style = MaterialTheme.typography.labelSmall.copy(color = YtmTokens.TextFaint),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (shelf.title.isNotBlank()) {
+                        Text(
+                            text = shelf.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (onHideSection != null) {
                     IconButton(onClick = { onHideSection(shelf.title) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Rounded.VisibilityOff, contentDescription = "Hide section", tint = YtmTokens.TextFaint, modifier = Modifier.size(18.dp))
@@ -393,16 +422,36 @@ fun ShelfSection(
             Spacer(modifier = Modifier.height(10.dp))
         }
         if (shelf.cards.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(shelf.cards) { card ->
-                    YtmMediaCard(
-                        card = card,
-                        cardWidth = cardWidth,
-                        onClick = { onCardClick(card) },
-                    )
+            if (shelf.speedDial) {
+                // The Speed dial shelf: the same cards in two rows, columns paging sideways.
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(shelf.cards.chunked(2)) { pair ->
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            pair.forEach { card ->
+                                YtmMediaCard(
+                                    card = card,
+                                    cardWidth = cardWidth,
+                                    onClick = { onCardClick(card) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(shelf.cards) { card ->
+                        YtmMediaCard(
+                            card = card,
+                            cardWidth = cardWidth,
+                            onClick = { onCardClick(card) },
+                        )
+                    }
                 }
             }
         }
@@ -446,6 +495,7 @@ private fun ExploreScreenBody(
         return
     }
 
+    // Desktop order: New releases, Top songs, Charts, then each Moods & genres group.
     LazyColumn(
         contentPadding = PaddingValues(top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(22.dp),
@@ -454,39 +504,10 @@ private fun ExploreScreenBody(
         if (exp.newReleases.isNotEmpty()) {
             item {
                 ShelfSection(
-                    shelf = FfiShelf("New albums & singles", exp.newReleases, emptyList(), null),
-                    playback = playback,
-                    accent = accent,
-                    cardWidth = cardWidth,
-                    onCardClick = { card -> vm.openCard(card, openNowPlaying = true) },
-                    onPlayTrack = { _, _ -> },
-                    onMoreTrack = vm::openTrackMenu,
-                )
-            }
-        }
-        if (exp.moods.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Moods & genres",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                YtmMoodChipsRow(
-                    chips = exp.moods,
-                    accent = accent,
-                    onChipClick = { chip ->
-                        chip.params?.let { params ->
-                            vm.pushRoute(AppRoute.Mood(chip.title, params))
-                        }
-                    },
-                )
-            }
-        }
-        if (exp.chartsPlaylists.isNotEmpty()) {
-            item {
-                ShelfSection(
-                    shelf = FfiShelf("Charts", exp.chartsPlaylists, emptyList(), null),
+                    shelf = FfiShelf(
+                        if (ui.account.signedIn) "New releases for you" else "New releases",
+                        exp.newReleases, emptyList(), null, null, null, false, false,
+                    ),
                     playback = playback,
                     accent = accent,
                     cardWidth = cardWidth,
@@ -513,6 +534,27 @@ private fun ExploreScreenBody(
                     onClick = { vm.playTracksAndOpenNowPlaying(exp.chartsSongs, idx) },
                     onMoreClick = { vm.openTrackMenu(track) },
                     modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
+        }
+        if (exp.chartsPlaylists.isNotEmpty()) {
+            item {
+                ShelfSection(
+                    shelf = FfiShelf("Charts", exp.chartsPlaylists, emptyList(), null, null, null, false, false),
+                    playback = playback,
+                    accent = accent,
+                    cardWidth = cardWidth,
+                    onCardClick = { card -> vm.openCard(card, openNowPlaying = true) },
+                    onPlayTrack = { _, _ -> },
+                    onMoreTrack = vm::openTrackMenu,
+                )
+            }
+        }
+        for (group in exp.moods) {
+            item {
+                com.ytmrs.android.ui.components.MoodGroupSection(
+                    group = group,
+                    onMoodClick = { mood -> vm.pushRoute(AppRoute.Mood(mood.title, mood.params)) },
                 )
             }
         }
@@ -759,7 +801,7 @@ private fun SearchScreenBody(
                 if (scoped.cards.isNotEmpty()) {
                     item {
                         ShelfSection(
-                            FfiShelf("Pages", scoped.cards, emptyList(), null),
+                            FfiShelf("Pages", scoped.cards, emptyList(), null, null, null, false, false),
                             playback,
                             accent,
                             cardWidth,
@@ -865,7 +907,7 @@ private fun SearchScreenBody(
             if (res.albums.isNotEmpty()) {
                 item {
                     ShelfSection(
-                        FfiShelf("Albums", res.albums, emptyList(), null),
+                        FfiShelf("Albums", res.albums, emptyList(), null, null, null, false, false),
                         playback,
                         accent,
                         cardWidth,
@@ -883,7 +925,7 @@ private fun SearchScreenBody(
             if (res.artists.isNotEmpty()) {
                 item {
                     ShelfSection(
-                        FfiShelf("Artists", res.artists, emptyList(), null),
+                        FfiShelf("Artists", res.artists, emptyList(), null, null, null, false, false),
                         playback,
                         accent,
                         cardWidth,
@@ -901,7 +943,7 @@ private fun SearchScreenBody(
             if (res.playlists.isNotEmpty()) {
                 item {
                     ShelfSection(
-                        FfiShelf("Playlists", res.playlists, emptyList(), null),
+                        FfiShelf("Playlists", res.playlists, emptyList(), null, null, null, false, false),
                         playback,
                         accent,
                         cardWidth,

@@ -284,10 +284,12 @@ object AutoLibrary {
             val entry = cardEntry(card)
             byId.putIfAbsent(entry.mediaId, entry)
         }
-        feed.moods.forEach { chip ->
-            val params = chip.params?.takeIf { it.isNotBlank() } ?: return@forEach
-            val entry = folderEntry(moodId(params), chip.title, type = AutoEntryType.PLAYLIST, playable = true)
-            byId.putIfAbsent(entry.mediaId, entry)
+        feed.moods.forEach { group ->
+            group.moods.forEach { mood ->
+                val params = mood.params.takeIf { it.isNotBlank() } ?: return@forEach
+                val entry = folderEntry(moodId(params), mood.title, type = AutoEntryType.PLAYLIST, playable = true)
+                byId.putIfAbsent(entry.mediaId, entry)
+            }
         }
         return byId.values.toList()
     }

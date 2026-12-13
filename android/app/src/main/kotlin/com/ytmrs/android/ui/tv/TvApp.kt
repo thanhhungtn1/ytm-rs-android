@@ -1896,27 +1896,23 @@ private fun TvExploreBody(
         TvErrorBox("Unable to load Explore.", accent) { vm.loadExplore() }
         return
     }
+    // Desktop order: New releases, Top songs, Charts, then each Moods & genres group.
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(22.dp),
         contentPadding = PaddingValues(bottom = 32.dp),
     ) {
-        if (exp.moods.isNotEmpty()) {
-            item {
-                Text("Moods & genres", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
-                Spacer(Modifier.height(10.dp))
-                TvMoodChipsRow(exp.moods, accent) { chip ->
-                    chip.params?.let { vm.pushRoute(AppRoute.Mood(chip.title, it)) }
-                }
-            }
-        }
         if (exp.newReleases.isNotEmpty()) {
             item {
-                TvCardRowSection("New releases", exp.newReleases, accent) { vm.openCard(it) }
+                TvCardRowSection(
+                    if (ui.account.signedIn) "New releases for you" else "New releases",
+                    exp.newReleases,
+                    accent,
+                ) { vm.openCard(it) }
             }
         }
         if (exp.chartsSongs.isNotEmpty()) {
-            item(key = "charts-header") {
-                Text("Charts", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+            item(key = "top-songs-header") {
+                Text("Top songs", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
             }
             itemsIndexed(
                 items = exp.chartsSongs.take(15),
@@ -1935,7 +1931,69 @@ private fun TvExploreBody(
         }
         if (exp.chartsPlaylists.isNotEmpty()) {
             item {
-                TvCardRowSection("Chart playlists", exp.chartsPlaylists, accent) { vm.openCard(it) }
+                TvCardRowSection("Charts", exp.chartsPlaylists, accent) { vm.openCard(it) }
+            }
+        }
+        for (group in exp.moods) {
+            item(key = "mood-group-${group.title}") {
+                TvMoodGroupSection(group = group, accent = accent) { mood ->
+                    vm.pushRoute(AppRoute.Mood(mood.title, mood.params))
+                }
+            }
+        }
+    }
+}
+
+/** One Moods & genres group on TV: heading, then category buttons with their colour stripe. */
+@Composable
+private fun TvMoodGroupSection(
+    group: uniffi.ytm_android_ffi.FfiMoodGroup,
+    accent: Color,
+    onMoodClick: (uniffi.ytm_android_ffi.FfiMood) -> Unit,
+) {
+    Column {
+        Text(group.title, style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            group.moods.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { mood ->
+                        TvSurface(
+                            onClick = { onMoodClick(mood) },
+                            shape = ClickableSurfaceDefaults.shape(YtmTokens.CardShape),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color.White.copy(alpha = 0.05f),
+                                focusedContainerColor = accent.copy(alpha = 0.25f),
+                                contentColor = YtmTokens.Text,
+                                focusedContentColor = YtmTokens.Text,
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                focusedBorder = Border(BorderStroke(2.dp, accent), shape = YtmTokens.CardShape),
+                            ),
+                            modifier = Modifier.width(230.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = 14.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(6.dp)
+                                        .height(48.dp)
+                                        .background(Color(mood.colorArgb.toLong())),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    mood.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = YtmTokens.Text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3421,16 +3479,42 @@ private fun LazyListScope.tvShelfItems(
         val prefix = "$keyPrefix-$shelfIndex"
         val override = releaseOverrides[shelfIndex]
         val effectiveSource = override?.nextSource ?: shelf.releaseSource
-        if (shelf.title.isNotBlank()) {
+        val strap = if (shelf.own) null else shelf.strapline
+        val strapThumb = if (shelf.own) null else shelf.strapThumbUrl
+        if (shelf.title.isNotBlank() || strap != null) {
             item(key = "$prefix-header", contentType = "shelf-header") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = shelf.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = YtmTokens.Text,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 14.dp).weight(1f),
-                    )
+                    if (strapThumb != null) {
+                        TvThumb(
+                            url = strapThumb,
+                            contentDescription = null,
+                            size = 34.dp,
+                            shape = CircleShape,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (strap != null) {
+                            Text(
+                                text = strap,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = YtmTokens.TextFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (shelf.title.isNotBlank()) {
+                            Text(
+                                text = shelf.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = YtmTokens.Text,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = if (strap == null) 14.dp else 0.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (onHideSection != null) {
                         TvCircleIconBtn(
                             icon = Icons.Rounded.VisibilityOff,
@@ -3444,7 +3528,24 @@ private fun LazyListScope.tvShelfItems(
         val effectiveCards = shelf.cards + override?.cards.orEmpty()
         if (effectiveCards.isNotEmpty()) {
             item(key = "$prefix-cards", contentType = "card-row") {
-                TvCardRow(effectiveCards, accent) { vm.openCard(it) }
+                if (shelf.speedDial) {
+                    // Two rows of cards, columns scrolling sideways (desktop speed_dial_shelf).
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        itemsIndexed(
+                            items = effectiveCards.chunked(2),
+                            key = { idx, _ -> "$prefix-speed-col-$idx" },
+                            contentType = { _, _ -> "speed-dial-column" },
+                        ) { _, pair ->
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                pair.forEach { card ->
+                                    TvMediaCard(card = card, accent = accent) { vm.openCard(card) }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    TvCardRow(effectiveCards, accent) { vm.openCard(it) }
+                }
             }
         }
         itemsIndexed(

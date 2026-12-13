@@ -163,12 +163,20 @@ class AutoLibraryTest {
                     ),
                     tracks = listOf(track("a"), track("b")),
                     releaseSource = null,
+                    strapline = null,
+                    strapThumbUrl = null,
+                    own = false,
+                    speedDial = false,
                 ),
                 FfiShelf(
                     title = "Shelf two",
                     cards = emptyList(),
                     tracks = listOf(track("b"), track("c")),
                     releaseSource = null,
+                    strapline = null,
+                    strapThumbUrl = null,
+                    own = false,
+                    speedDial = false,
                 ),
             ),
             continuation = null,
@@ -187,8 +195,13 @@ class AutoLibraryTest {
             chartsSongs = listOf(track("s1"), track("s2")),
             chartsPlaylists = listOf(card("Chart mix", FfiTargetKind.PLAYLIST, "PL9")),
             moods = listOf(
-                FfiChip(title = "Energy", params = "energy-params", selected = false),
-                FfiChip(title = "No params", params = null, selected = false),
+                uniffi.ytm_android_ffi.FfiMoodGroup(
+                    title = "Moods & moments",
+                    moods = listOf(
+                        uniffi.ytm_android_ffi.FfiMood(title = "Energy", params = "energy-params", colorArgb = 0u),
+                        uniffi.ytm_android_ffi.FfiMood(title = "No params", params = "", colorArgb = 0u),
+                    ),
+                ),
             ),
         )
 

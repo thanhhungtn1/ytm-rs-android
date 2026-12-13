@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -951,6 +952,71 @@ fun YtmSearchPill(
                     tint = YtmTokens.Text,
                     modifier = Modifier.size(24.dp),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * One Moods & genres group (desktop `mood_grid`): its heading, then its categories as
+ * buttons in as many columns as fit, each with its own colour stripe down the left edge.
+ */
+@Composable
+fun MoodGroupSection(
+    group: uniffi.ytm_android_ffi.FfiMoodGroup,
+    onMoodClick: (uniffi.ytm_android_ffi.FfiMood) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = group.title,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            val cols = when {
+                maxWidth >= 560.dp -> 4
+                maxWidth >= 420.dp -> 3
+                else -> 2
+            }
+            val gap = 10.dp
+            val buttonWidth = (maxWidth - gap * (cols - 1)) / cols
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                group.moods.chunked(cols).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        row.forEach { mood ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .width(buttonWidth)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .clickable { onMoodClick(mood) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(6.dp)
+                                        .fillMaxHeight()
+                                        .background(Color(mood.colorArgb.toLong())),
+                                )
+                                Text(
+                                    text = mood.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = YtmTokens.Text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 12.dp, end = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
