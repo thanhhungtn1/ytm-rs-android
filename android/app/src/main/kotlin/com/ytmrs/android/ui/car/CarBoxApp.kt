@@ -750,6 +750,8 @@ private fun CarNowPlayingOverlay(
                         accent = accent,
                         isTvMode = false,
                         modifier = Modifier.weight(1f),
+                        // No manual lyrics search while driving.
+                        allowManualLyrics = false,
                     )
                 } else {
                     // Opens on the playing song and follows it as playback

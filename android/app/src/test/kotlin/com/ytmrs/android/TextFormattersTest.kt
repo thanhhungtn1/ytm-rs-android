@@ -1,0 +1,126 @@
+package com.ytmrs.android
+
+import com.ytmrs.android.core.CreditPart
+import com.ytmrs.android.core.compactCount
+import com.ytmrs.android.core.splitCredit
+import com.ytmrs.android.ui.mergeMadePlaylists
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.ytm_android_ffi.FfiCard
+import uniffi.ytm_android_ffi.FfiTargetKind
+
+class TextFormattersTest {
+
+    @Test
+    fun counts_roundIntoTheNextUnit() {
+        fun en(n: ULong) = compactCount(n, "en-US")
+        assertEquals("999", en(999u))
+        assertEquals("1K", en(1_000u))
+        assertEquals("1.3K", en(1_260u))
+        assertEquals("100K", en(99_960u))
+        assertEquals("123K", en(123_456u))
+        assertEquals("999K", en(999_499u))
+        assertEquals("1M", en(999_500u))
+        assertEquals("1M", en(999_950u))
+        assertEquals("6M", en(6_000_000u))
+        assertEquals("1B", en(999_960_000u))
+        assertEquals("3.6B", en(3_600_000_000u))
+        assertEquals("1234B", en(1_234_000_000_000u))
+    }
+
+    @Test
+    fun counts_takeTheLanguagesUnits() {
+        // The two that English's letters got wrong (desktop #845).
+        assertEquals("55 jt", compactCount(55_000_000u, "id-ID"))
+        assertEquals("3,7 Mr", compactCount(3_700_000_000u, "tr-TR"))
+        assertEquals("3,7 B", compactCount(3_700u, "tr-TR"))
+        assertEquals("1,5 Mio.", compactCount(1_500_000u, "de-DE"))
+        assertEquals("1,5 тыс.", compactCount(1_500u, "ru-RU"))
+        assertEquals("2,4 M", compactCount(2_400_000u, "fr-FR"))
+        assertEquals("2 mi", compactCount(2_000_000u, "pt-BR"))
+        assertEquals("2 M", compactCount(2_000_000u, "pt-PT"))
+        assertEquals("37亿", compactCount(3_700_000_000u, "zh-CN"))
+        assertEquals("37億", compactCount(3_700_000_000u, "zh-TW"))
+    }
+
+    @Test
+    fun counts_groupByTenThousandsWhereTheLanguageDoes() {
+        assertEquals("9,999", compactCount(9_999u, "ja-JP"))
+        assertEquals("1.5万", compactCount(15_000u, "ja-JP"))
+        assertEquals("9996万", compactCount(99_960_000u, "ja-JP"))
+        assertEquals("1億", compactCount(99_996_000u, "ja-JP"))
+        assertEquals("37億", compactCount(3_700_000_000u, "ja-JP"))
+        assertEquals("1.5천", compactCount(1_500u, "ko-KR"))
+        assertEquals("1만", compactCount(9_960u, "ko-KR"))
+        assertEquals("1 लाख", compactCount(99_960u, "hi-IN"))
+        assertEquals("2.5 क॰", compactCount(25_000_000u, "hi-IN"))
+        // Italian has no short word for thousands: they're written in full.
+        assertEquals("12.345", compactCount(12_345u, "it-IT"))
+        assertEquals("1,5 Mln", compactCount(1_500_000u, "it-IT"))
+    }
+
+    @Test
+    fun wikipediaCredit_comesOffTheEndInPieces() {
+        val d = "A singer.\nBorn in 1977.\n\nFrom Wikipedia (https://en.wikipedia.org/wiki/Shakira) under Creative Commons Attribution CC-BY-SA 3.0 (http://creativecommons.org/licenses/by-sa/3.0/legalcode)\n"
+        val (body, parts) = splitCredit(d)
+        assertEquals("A singer.\nBorn in 1977.", body)
+        assertEquals(
+            listOf(
+                CreditPart("From Wikipedia", "https://en.wikipedia.org/wiki/Shakira"),
+                CreditPart("under Creative Commons Attribution CC-BY-SA 3.0", "http://creativecommons.org/licenses/by-sa/3.0/legalcode"),
+            ),
+            parts,
+        )
+    }
+
+    @Test
+    fun anAddressWithBrackets_staysWhole() {
+        val (body, parts) = splitCredit("Bio\n\nFrom Wikipedia (https://en.wikipedia.org/wiki/Prince_(musician)) under CC (http://c.org/x).")
+        assertEquals("Bio", body)
+        assertEquals(CreditPart("From Wikipedia", "https://en.wikipedia.org/wiki/Prince_(musician)"), parts[0])
+        assertEquals(CreditPart(".", null), parts[2])
+    }
+
+    @Test
+    fun textWithoutACredit_isLeftAlone() {
+        val (body, parts) = splitCredit("Just a bio.\nNo credit here.")
+        assertEquals("Just a bio.\nNo credit here.", body)
+        assertTrue(parts.isEmpty())
+    }
+
+    private fun playlistCard(id: String) = FfiCard(
+        title = id,
+        subtitle = "",
+        thumbUrl = null,
+        targetKind = FfiTargetKind.PLAYLIST,
+        targetId = id,
+        explicit = false,
+        isRound = false,
+        songTrack = null,
+    )
+
+    @Test
+    fun aPlaylistMadeHere_staysListedUntilTheLibraryHasIt() {
+        val now = 1_000_000L
+        // A library loaded before YouTube Music lists them: both are put in, the newer
+        // first, after Liked Music.
+        val made = mutableListOf(playlistCard("PLa") to now, playlistCard("PLb") to now)
+        val listed = listOf(playlistCard("LM"), playlistCard("PLold"))
+        assertEquals(listOf("LM", "PLb", "PLa", "PLold"), mergeMadePlaylists(listed, made, now).map { it.title })
+        assertEquals(2, made.size)
+        // Putting them in again doesn't double them.
+        val again = mergeMadePlaylists(listOf(playlistCard("LM"), playlistCard("PLb"), playlistCard("PLa"), playlistCard("PLold")), made, now)
+        assertEquals(listOf("LM", "PLb", "PLa", "PLold"), again.map { it.title })
+        // Once the library lists one itself, its own card is the one shown.
+        val madeOne = mutableListOf(playlistCard("PLa") to now)
+        val listedOwn = listOf(playlistCard("LM"), playlistCard("PLa"), playlistCard("PLold"))
+        assertEquals(listOf("LM", "PLa", "PLold"), mergeMadePlaylists(listedOwn, madeOne, now).map { it.title })
+        assertTrue(madeOne.isEmpty())
+        // One it never lists (deleted elsewhere, say) is let go after a while.
+        val madeOld = mutableListOf(playlistCard("PLa") to now)
+        val after = mergeMadePlaylists(listOf(playlistCard("LM")), madeOld, now + 121_000L)
+        assertEquals(listOf("LM"), after.map { it.title })
+        assertTrue(madeOld.isEmpty())
+    }
+}

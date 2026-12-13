@@ -34,6 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.ytm_android_ffi.FfiArtResult
 import uniffi.ytm_android_ffi.FfiLyricsResult
+import uniffi.ytm_android_ffi.FfiLyricsSourceResult
 import uniffi.ytm_android_ffi.FfiMusicVideo
 import uniffi.ytm_android_ffi.FfiResolvedStream
 import uniffi.ytm_android_ffi.FfiSongRating
@@ -759,6 +760,72 @@ class PlayerController private constructor(
         lyricsJob = scope.launch {
             fetchLyricsIntoState(generation, track)
         }
+    }
+
+    /**
+     * Search every lyrics source with the listener's own metadata (desktop #794). The
+     * result comes back through [onDone]; nothing is applied or saved here.
+     */
+    fun searchLyricsManually(
+        title: String,
+        artist: String,
+        album: String?,
+        durationSecs: UInt?,
+        onDone: (Result<List<FfiLyricsSourceResult>>) -> Unit,
+    ) {
+        val track = _state.value.currentTrack ?: return
+        val generation = playGeneration
+        scope.launch {
+            val res = repository.searchManualLyrics(track.id, title, artist, album, durationSecs)
+            if (generation == playGeneration) onDone(res)
+        }
+    }
+
+    /** Save a searched or imported source as this song's custom lyrics and show it. */
+    fun saveCustomLyrics(source: FfiLyricsSourceResult, onDone: (Result<FfiLyricsResult>) -> Unit) {
+        val track = _state.value.currentTrack ?: return
+        val generation = playGeneration
+        scope.launch {
+            val res = repository.saveCustomLyrics(track.id, source)
+            if (generation == playGeneration) {
+                res.getOrNull()?.let { applyCustomLyrics(it, track.id) }
+                onDone(res)
+            }
+        }
+    }
+
+    /** Parse a picked `.lrc`/text file and save it as this song's custom lyrics. */
+    fun importCustomLyrics(text: String, onDone: (Result<FfiLyricsResult>) -> Unit) {
+        val track = _state.value.currentTrack ?: return
+        val generation = playGeneration
+        val duration = track.durationSecs
+        scope.launch {
+            val res = repository.importCustomLyrics(track.id, text, duration)
+            if (generation == playGeneration) {
+                res.getOrNull()?.let { applyCustomLyrics(it, track.id) }
+                onDone(res)
+            }
+        }
+    }
+
+    /** Forget this song's custom lyrics and show the automatic ones again. */
+    fun clearCustomLyrics(onDone: (Result<FfiLyricsResult?>) -> Unit) {
+        val track = _state.value.currentTrack ?: return
+        val generation = playGeneration
+        scope.launch {
+            val res = repository.clearCustomLyrics(track)
+            if (generation == playGeneration) {
+                res.getOrNull()?.let { automatic ->
+                    _state.update { it.copy(lyrics = automatic, lyricsLoading = false) }
+                }
+                onDone(res)
+            }
+        }
+    }
+
+    private fun applyCustomLyrics(lyrics: FfiLyricsResult, trackId: String) {
+        if (_state.value.currentTrack?.id != trackId) return
+        _state.update { it.copy(lyrics = lyrics, lyricsLoading = false) }
     }
 
     private suspend fun fetchLyricsIntoState(generation: Long, track: FfiTrack) {

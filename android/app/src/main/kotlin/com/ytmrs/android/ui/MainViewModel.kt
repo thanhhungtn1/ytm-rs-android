@@ -81,6 +81,7 @@ data class UiState(
     val account: FfiAccountInfo = FfiAccountInfo(name = "", avatarUrl = null, signedIn = false),
     val highContrastCarMode: Boolean = false,
     val reduceMotion: Boolean = false,
+    val lyricsFont: String = "inter",
     val contentLanguage: String = "en",
     val contentCountry: String = "US",
     val contentLocaleAuto: Boolean = true,
@@ -106,6 +107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             recentSearches = repository.sessionStore.getRecentSearches(),
             highContrastCarMode = repository.sessionStore.getHighContrastCar(),
             reduceMotion = repository.sessionStore.getReduceMotion(),
+            lyricsFont = repository.sessionStore.getLyricsFont() ?: "inter",
             contentLanguage = repository.initialContentLocale.hl,
             contentCountry = repository.initialContentLocale.gl,
             contentLocaleAuto = repository.contentLocaleAuto,
@@ -121,6 +123,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var suggestJob: Job? = null
     private var recognizeJob: Job? = null
+
+    /** Playlists made here lately, with when: YouTube Music's own list takes a few seconds
+     *  to have one, so a library loaded meanwhile is shown with them (#974). */
+    private val madePlaylists = mutableListOf<Pair<FfiCard, Long>>()
 
     init {
         viewModelScope.launch {
@@ -349,8 +355,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(libraryLoading = true) }
         viewModelScope.launch {
             repository.fetchLibrary().fold(
-                onSuccess = { lib -> _ui.update { it.copy(library = lib, libraryLoading = false) } },
+                onSuccess = { lib ->
+                    // One made here that YouTube Music doesn't list yet stays in (#974).
+                    val merged = mergeMadePlaylists(lib.playlists, madePlaylists, System.currentTimeMillis())
+                    _ui.update { it.copy(library = lib.copy(playlists = merged), libraryLoading = false) }
+                },
                 onFailure = { _ui.update { it.copy(libraryLoading = false) } },
+            )
+        }
+    }
+
+    /**
+     * Make a playlist and show it in the library at once: the reload below can come back
+     * without it, as YouTube Music's own list takes a few seconds to have one (#974).
+     */
+    fun createPlaylist(title: String) {
+        val name = title.trim()
+        if (name.isEmpty()) {
+            showToast("Give the playlist a name first")
+            return
+        }
+        if (!_ui.value.account.signedIn) {
+            showToast("Sign in to create playlists")
+            return
+        }
+        viewModelScope.launch {
+            repository.createPlaylist(name, emptyList()).fold(
+                onSuccess = { id ->
+                    val card = FfiCard(
+                        title = name,
+                        subtitle = "",
+                        thumbUrl = null,
+                        targetKind = FfiTargetKind.PLAYLIST,
+                        targetId = id,
+                        explicit = false,
+                        isRound = false,
+                        songTrack = null,
+                    )
+                    madePlaylists += card to System.currentTimeMillis()
+                    _ui.update { state ->
+                        val lib = state.library ?: return@update state
+                        state.copy(library = lib.copy(playlists = mergeMadePlaylists(lib.playlists, madePlaylists, System.currentTimeMillis())))
+                    }
+                    showToast("Playlist created")
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't create the playlist") },
+            )
+        }
+    }
+
+    fun setLyricsFont(key: String) {
+        repository.sessionStore.setLyricsFont(key)
+        _ui.update { it.copy(lyricsFont = key) }
+    }
+
+    /** An unlinked album credit was tapped: resolve it from the song's own credits (#944). */
+    fun resolveArtistCredit(videoId: String, name: String) {
+        viewModelScope.launch {
+            repository.resolveSongArtist(videoId, name).fold(
+                onSuccess = { id ->
+                    if (id != null) pushRoute(AppRoute.Artist(id, name))
+                    else showToast("No artist page for $name")
+                },
+                onFailure = { showToast("Couldn't look up $name") },
             )
         }
     }
@@ -407,6 +475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     id = card.targetId,
                     title = card.title,
                     artists = card.subtitle,
+                    artistsDetail = emptyList(),
                     artistId = null,
                     album = null,
                     albumId = null,
@@ -689,6 +758,32 @@ internal fun mergeSearchSuggestions(
         if (key.isNotEmpty() && seen.add(key)) {
             result.add(SearchSuggestionItem(text = term, isHistory = false))
         }
+    }
+    return result
+}
+
+/** How long a playlist made here is kept in the library's list when YouTube Music's own
+ *  list doesn't have it yet (desktop #974). */
+internal const val MADE_PLAYLIST_KEEP_MS: Long = 120_000L
+
+/**
+ * [listed] with the playlists made here lately ([made], card to created-at ms) that it
+ * lacks, newest first, ahead of the listener's other playlists and after Liked Music.
+ * [made] forgets the ones [listed] has by itself, and the old ones. Pure: callers pass
+ * the list to keep (mutated in place) and the clock reading.
+ */
+internal fun mergeMadePlaylists(
+    listed: List<FfiCard>,
+    made: MutableList<Pair<FfiCard, Long>>,
+    nowMs: Long,
+): List<FfiCard> {
+    fun sameCard(a: FfiCard, b: FfiCard) = a.targetKind == b.targetKind && a.targetId == b.targetId
+    made.retainAll { (card, at) -> nowMs - at < MADE_PLAYLIST_KEEP_MS && listed.none { sameCard(it, card) } }
+    val result = listed.toMutableList()
+    val at = result.indexOfFirst { it.targetKind == FfiTargetKind.PLAYLIST && it.targetId.startsWith("PL") }
+        .let { if (it < 0) result.size else it }
+    for ((card, _) in made) {
+        if (result.none { sameCard(it, card) }) result.add(at, card)
     }
     return result
 }

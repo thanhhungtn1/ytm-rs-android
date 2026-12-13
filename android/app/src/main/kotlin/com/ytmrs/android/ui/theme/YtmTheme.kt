@@ -44,6 +44,22 @@ object YtmTokens {
     val SearchPillShape = RoundedCornerShape(RadiusSearchPill)
 }
 
+/** The lyrics font choices (Settings › Lyrics font, desktop #952): key, label, family. */
+val LyricsFontChoices: List<Pair<String, String>> = listOf(
+    "inter" to "Inter",
+    "serif" to "Serif",
+    "monospace" to "Monospace",
+    "sans" to "System sans",
+)
+
+/** The font family a lyrics-font [key] names; unknown keys fall back to Inter. */
+fun lyricsFontFamily(key: String?): FontFamily = when (key) {
+    "serif" -> FontFamily.Serif
+    "monospace" -> FontFamily.Monospace
+    "sans" -> FontFamily.SansSerif
+    else -> InterFontFamily
+}
+
 val InterFontFamily = FontFamily(
     Font(R.font.inter_light, FontWeight.Light),
     Font(R.font.inter_regular, FontWeight.Normal),

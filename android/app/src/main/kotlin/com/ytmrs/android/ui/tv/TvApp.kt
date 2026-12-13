@@ -175,6 +175,10 @@ import com.ytmrs.android.ui.components.formatDurationSeconds
 import com.ytmrs.android.ui.components.formatVideoQualityLabel
 import com.ytmrs.android.ui.components.rememberUpNextListController
 import com.ytmrs.android.ui.components.sharePlaylistExport
+import com.ytmrs.android.core.compactCount
+import com.ytmrs.android.ui.components.NewPlaylistDialog
+import com.ytmrs.android.ui.components.WikiCreditText
+import com.ytmrs.android.ui.theme.LyricsFontChoices
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.ui.theme.YtmTvTypography
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
@@ -2198,10 +2202,16 @@ private fun TvLibraryBody(
         TvErrorBox("Library empty or failed to load.", accent) { vm.loadLibrary() }
         return
     }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(20.dp),
         contentPadding = PaddingValues(bottom = 32.dp),
     ) {
+        item(key = "library-new-playlist") {
+            TvActionPill("New playlist", null, accent, memoryKey = "library:new-playlist") {
+                showCreatePlaylist = true
+            }
+        }
         if (lib.playlists.isNotEmpty()) {
             item { TvCardRowSection("Playlists", lib.playlists, accent) { vm.openCard(it) } }
         }
@@ -2239,6 +2249,16 @@ private fun TvLibraryBody(
                 )
             }
         }
+    }
+    if (showCreatePlaylist) {
+        NewPlaylistDialog(
+            accent = accent,
+            onDismiss = { showCreatePlaylist = false },
+            onCreate = { name ->
+                showCreatePlaylist = false
+                vm.createPlaylist(name)
+            },
+        )
     }
 }
 
@@ -2381,8 +2401,12 @@ private fun TvArtistBody(
                 Spacer(Modifier.width(24.dp))
                 Column {
                     Text(artist.name, style = MaterialTheme.typography.headlineSmall, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
-                    artist.subscribers?.let { subs ->
-                        Text("$subs subscribers", style = MaterialTheme.typography.bodyMedium, color = YtmTokens.TextDim)
+                    val counts = listOfNotNull(
+                        artist.subscribers?.let { "${compactCount(it, ui.contentLanguage)} subscribers" },
+                        artist.monthlyAudience?.let { "${compactCount(it, ui.contentLanguage)} monthly listeners" },
+                    )
+                    if (counts.isNotEmpty()) {
+                        Text(counts.joinToString(" • "), style = MaterialTheme.typography.bodyMedium, color = YtmTokens.TextDim)
                     }
                     Spacer(Modifier.height(12.dp))
                     if (artist.topSongs.isNotEmpty()) {
@@ -2413,6 +2437,16 @@ private fun TvArtistBody(
             }
         }
         tvShelfItems(artist.shelves, playback.currentTrack?.id, accent, vm, "artist")
+        val about = artist.description?.takeIf { it.isNotBlank() }
+        if (about != null) {
+            item(key = "artist-about") {
+                Column {
+                    Text("About", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+                    Spacer(Modifier.height(8.dp))
+                    WikiCreditText(text = about)
+                }
+            }
+        }
     }
 }
 
@@ -2474,6 +2508,24 @@ private fun TvSettingsBody(
                     selected = playback.preferredVideoQuality == h,
                 ) {
                     vm.setVideoQuality(h)
+                }
+            }
+        }
+
+        Text("Lyrics font", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(
+                items = LyricsFontChoices,
+                key = { "lyrics-font-${it.first}" },
+                contentType = { "pill" },
+            ) { (key, label) ->
+                TvActionPill(
+                    label = label,
+                    icon = null,
+                    accent = accent,
+                    selected = ui.lyricsFont == key,
+                ) {
+                    vm.setLyricsFont(key)
                 }
             }
         }

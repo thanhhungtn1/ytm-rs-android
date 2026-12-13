@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
@@ -82,7 +83,11 @@ import com.ytmrs.android.ui.components.YtmMediaCard
 import com.ytmrs.android.ui.components.YtmMoodChipsRow
 import com.ytmrs.android.ui.components.YtmSearchPill
 import com.ytmrs.android.ui.components.YtmTrackRow
+import com.ytmrs.android.ui.components.NewPlaylistDialog
+import com.ytmrs.android.ui.components.WikiCreditText
+import com.ytmrs.android.ui.theme.LyricsFontChoices
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
 import com.ytmrs.android.voice.VoiceLanguageOption
 import uniffi.ytm_android_ffi.FfiCard
@@ -843,6 +848,7 @@ private fun LibraryScreenBody(
     if (lib == null) return
 
     var tabIndex by remember { mutableIntStateOf(0) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
     val tabs = listOf("Playlists", "Albums", "Artists", "History")
 
     LazyColumn(
@@ -879,7 +885,17 @@ private fun LibraryScreenBody(
 
         when (tabIndex) {
             0 -> item {
-                CardGridSection(lib.playlists, cardWidth, { card -> vm.openCard(card, openNowPlaying = true) })
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = { showCreatePlaylist = true },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, null, tint = YtmTokens.Text, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("New playlist", color = YtmTokens.Text)
+                    }
+                    CardGridSection(lib.playlists, cardWidth, { card -> vm.openCard(card, openNowPlaying = true) })
+                }
             }
             1 -> item {
                 CardGridSection(lib.albums, cardWidth, { card -> vm.openCard(card, openNowPlaying = true) })
@@ -909,6 +925,17 @@ private fun LibraryScreenBody(
                 }
             }
         }
+    }
+
+    if (showCreatePlaylist) {
+        NewPlaylistDialog(
+            accent = accent,
+            onDismiss = { showCreatePlaylist = false },
+            onCreate = { name ->
+                showCreatePlaylist = false
+                vm.createPlaylist(name)
+            },
+        )
     }
 }
 
@@ -1041,6 +1068,16 @@ private fun CollectionScreenBody(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
+        val description = col.description?.takeIf { it.isNotBlank() }
+        if (description != null) {
+            item {
+                WikiCreditText(
+                    text = description,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         itemsIndexed(col.tracks) { idx, track ->
             YtmTrackRow(
                 track = track,
@@ -1050,6 +1087,15 @@ private fun CollectionScreenBody(
                 onClick = { vm.playTracksAndOpenNowPlaying(col.tracks, idx) },
                 onMoreClick = { vm.openTrackMenu(track) },
                 modifier = Modifier.padding(horizontal = 12.dp),
+                onArtistClick = { name, id ->
+                    if (id != null) {
+                        vm.pushRoute(AppRoute.Artist(id, name))
+                    } else {
+                        // Unlinked on the album: resolve it from the song's own credits (#944).
+                        val creditVideo = col.artistCreditVideos.getOrNull(idx) ?: track.id
+                        vm.resolveArtistCredit(creditVideo, name)
+                    }
+                },
             )
         }
     }
@@ -1112,10 +1158,13 @@ private fun ArtistScreenBody(
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = artist.name, style = MaterialTheme.typography.headlineMedium)
-                    val subs = artist.subscribers
-                    if (subs != null) {
+                    val counts = listOfNotNull(
+                        artist.subscribers?.let { "${compactCount(it, ui.contentLanguage)} subscribers" },
+                        artist.monthlyAudience?.let { "${compactCount(it, ui.contentLanguage)} monthly listeners" },
+                    )
+                    if (counts.isNotEmpty()) {
                         Text(
-                            text = "${subs / 1000u}K subscribers",
+                            text = counts.joinToString(" • "),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -1164,6 +1213,17 @@ private fun ArtistScreenBody(
                 onPlayTrack = { tracks, idx -> vm.playTracksAndOpenNowPlaying(tracks, idx) },
                 onMoreTrack = vm::openTrackMenu,
             )
+        }
+
+        val about = artist.description?.takeIf { it.isNotBlank() }
+        if (about != null) {
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(text = "About", style = MaterialTheme.typography.titleLarge)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    WikiCreditText(text = about)
+                }
+            }
         }
     }
 }
@@ -1282,6 +1342,22 @@ private fun SettingsScreenBody(
                         onCheckedChange = vm::setHighContrastCarMode,
                     )
                 }
+            }
+        }
+
+        item {
+            SettingsCard {
+                Text(text = "Lyrics", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(8.dp))
+                SongInfoPickerRow(
+                    title = "Lyrics font",
+                    subtitle = "The typeface synced lyrics are sung in",
+                    currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.lyricsFont }?.second ?: "Inter",
+                    options = LyricsFontChoices.map { it.first to it.second },
+                    selectedCode = ui.lyricsFont,
+                    accent = accent,
+                    onSelect = { code -> vm.setLyricsFont(code ?: "inter") },
+                )
             }
         }
 

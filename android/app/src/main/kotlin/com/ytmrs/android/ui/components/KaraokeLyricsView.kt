@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,6 +55,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +83,9 @@ fun KaraokeLyricsView(
     isTvMode: Boolean = false,
     onSeekMs: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    fontFamily: FontFamily = InterFontFamily,
+    onSearchLyricsClick: (() -> Unit)? = null,
+    onResetLyricsClick: (() -> Unit)? = null,
 ) {
     if (loading && lyrics == null) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -93,10 +99,23 @@ fun KaraokeLyricsView(
 
     if (lyrics == null || lyrics.lines.isEmpty()) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = "No lyrics available for this song",
-                style = MaterialTheme.typography.bodyLarge.copy(color = YtmTokens.TextDim),
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "No lyrics available for this song",
+                    style = MaterialTheme.typography.bodyLarge.copy(color = YtmTokens.TextDim),
+                )
+                if (onSearchLyricsClick != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Search lyrics",
+                        style = MaterialTheme.typography.bodyLarge.copy(color = accent, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSearchLyricsClick() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
         }
         return
     }
@@ -192,6 +211,7 @@ fun KaraokeLyricsView(
                 val isActive = idx == activeIndex
                 KaraokeLineItem(
                     line = line,
+                    fontFamily = fontFamily,
                     isActive = isActive,
                     isPlain = isPlain,
                     // Only the active line reads the ticking clock. Passing a
@@ -211,11 +231,37 @@ fun KaraokeLyricsView(
 
             item {
                 Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Source: ${lyrics.sourceName}",
-                    style = MaterialTheme.typography.labelMedium.copy(color = YtmTokens.TextFaint),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp),
-                )
+                ) {
+                    Text(
+                        text = "Source: ${lyrics.sourceName}" + if (lyrics.custom) " (yours)" else "",
+                        style = MaterialTheme.typography.labelMedium.copy(color = YtmTokens.TextFaint),
+                    )
+                    if (onSearchLyricsClick != null) {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Search lyrics",
+                            style = MaterialTheme.typography.labelMedium.copy(color = accent, fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSearchLyricsClick() }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (lyrics.custom && onResetLyricsClick != null) {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Reset to automatic",
+                            style = MaterialTheme.typography.labelMedium.copy(color = accent, fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onResetLyricsClick() }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -267,6 +313,7 @@ internal fun findActiveLineIndex(lines: List<FfiLyricsLine>, clockMs: Long): Int
 @Composable
 private fun KaraokeLineItem(
     line: FfiLyricsLine,
+    fontFamily: FontFamily,
     isActive: Boolean,
     isPlain: Boolean,
     clockMs: Long,
@@ -306,9 +353,9 @@ private fun KaraokeLineItem(
     // Bake the inactive dimming into the text color instead of layer alpha,
     // and drop the shadow and scale layers entirely.
     val inactiveDimmed = isTvMode && !isActive && !isPlain
-    val mainStyle = remember(isActive, isPlain, isTvMode, accent) {
+    val mainStyle = remember(isActive, isPlain, isTvMode, accent, fontFamily) {
         TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = if (isActive || isPlain) FontWeight.Bold else FontWeight.SemiBold,
             fontSize = if (isTvMode) 28.sp else 23.sp,
             lineHeight = if (isTvMode) 36.sp else 30.sp,

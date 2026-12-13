@@ -35,6 +35,17 @@ class SessionStore(context: Context) {
         prefs.edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
     }
 
+    fun getLyricsFont(): String? =
+        prefs.getString(KEY_LYRICS_FONT, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setLyricsFont(key: String?) {
+        val normalized = key?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit().apply {
+            if (normalized == null) remove(KEY_LYRICS_FONT)
+            else putString(KEY_LYRICS_FONT, normalized)
+        }.apply()
+    }
+
     fun getVideoQuality(): Int = prefs.getInt(KEY_VIDEO_QUALITY, 0)
 
     fun setVideoQuality(height: Int) {
@@ -134,6 +145,7 @@ class SessionStore(context: Context) {
         const val KEY_CONTENT_LANGUAGE = "content_language"
         const val KEY_CONTENT_COUNTRY = "content_country"
         const val KEY_VOICE_SEARCH_LANGUAGE = "voice_search_language"
+        const val KEY_LYRICS_FONT = "lyrics_font"
         const val KEY_RECENT_SEARCHES = "recent_searches"
         const val MAX_RECENT_SEARCHES = 20
 

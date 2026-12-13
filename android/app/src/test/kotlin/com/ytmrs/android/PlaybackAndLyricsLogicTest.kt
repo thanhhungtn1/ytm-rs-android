@@ -64,9 +64,9 @@ class PlaybackAndLyricsLogicTest {
     @Test
     fun findActiveLineIndex_tracksCurrentTimestampAccurately() {
         val lines = listOf(
-            FfiLyricsLine(startMs = 2_000, endMs = 5_000, text = "Line 1", parts = emptyList(), romanized = null, translated = null, instrumental = false),
-            FfiLyricsLine(startMs = 5_500, endMs = 9_000, text = "Line 2", parts = emptyList(), romanized = null, translated = null, instrumental = false),
-            FfiLyricsLine(startMs = 10_000, endMs = 14_000, text = "Line 3", parts = emptyList(), romanized = null, translated = null, instrumental = false),
+            FfiLyricsLine(startMs = 2_000, endMs = 5_000, text = "Line 1", parts = emptyList(), romanized = null, translated = null, instrumental = false, agent = null),
+            FfiLyricsLine(startMs = 5_500, endMs = 9_000, text = "Line 2", parts = emptyList(), romanized = null, translated = null, instrumental = false, agent = null),
+            FfiLyricsLine(startMs = 10_000, endMs = 14_000, text = "Line 3", parts = emptyList(), romanized = null, translated = null, instrumental = false, agent = null),
         )
 
         assertEquals(-1, findActiveLineIndex(lines, 1_000L))

@@ -243,6 +243,7 @@ object AutoLibrary {
         id = id,
         title = title,
         artists = artists,
+        artistsDetail = emptyList(),
         artistId = null,
         album = album,
         albumId = null,

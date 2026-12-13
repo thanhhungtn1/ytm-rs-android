@@ -17,6 +17,7 @@ import uniffi.ytm_android_ffi.FfiExploreFeed
 import uniffi.ytm_android_ffi.FfiHomeFeed
 import uniffi.ytm_android_ffi.FfiLibrary
 import uniffi.ytm_android_ffi.FfiLyricsResult
+import uniffi.ytm_android_ffi.FfiLyricsSourceResult
 import uniffi.ytm_android_ffi.FfiMusicVideo
 import uniffi.ytm_android_ffi.FfiPlaylistExport
 import uniffi.ytm_android_ffi.FfiRecognizedSong
@@ -156,6 +157,29 @@ class YtmRepository private constructor(context: Context) {
 
     suspend fun fetchLyrics(track: FfiTrack): Result<FfiLyricsResult?> =
         ioRun { uniffi.ytm_android_ffi.fetchLyrics(track) }
+
+    suspend fun searchManualLyrics(videoId: String, title: String, artist: String, album: String?, durationSecs: UInt?): Result<List<FfiLyricsSourceResult>> =
+        ioRun { uniffi.ytm_android_ffi.searchManualLyrics(videoId, title, artist, album, durationSecs) }
+
+    suspend fun saveCustomLyrics(videoId: String, source: FfiLyricsSourceResult): Result<FfiLyricsResult> =
+        ioRun { uniffi.ytm_android_ffi.saveCustomLyrics(videoId, source) }
+
+    suspend fun importCustomLyrics(videoId: String, text: String, durationSecs: UInt?): Result<FfiLyricsResult> =
+        ioRun { uniffi.ytm_android_ffi.importCustomLyrics(videoId, text, durationSecs) }
+
+    suspend fun clearCustomLyrics(track: FfiTrack): Result<FfiLyricsResult?> =
+        ioRun { uniffi.ytm_android_ffi.clearCustomLyrics(track) }
+
+    /** Parse a typed duration (`mm:ss` etc.); `null` when it doesn't parse. */
+    fun parseLyricsDuration(input: String): UInt? =
+        runCatching { uniffi.ytm_android_ffi.parseLyricsDuration(input) }.getOrNull()
+
+    suspend fun createPlaylist(title: String, videoIds: List<String>): Result<String> =
+        ioRun { uniffi.ytm_android_ffi.createPlaylist(title, videoIds) }
+
+    /** The artist profile an unlinked album credit names, from the song's own credits. */
+    suspend fun resolveSongArtist(videoId: String, name: String): Result<String?> =
+        ioRun { uniffi.ytm_android_ffi.resolveSongArtist(videoId, name) }
 
     suspend fun processCoverArt(url: String): Result<FfiArtResult> =
         ioRun { uniffi.ytm_android_ffi.processCoverArt(url) }

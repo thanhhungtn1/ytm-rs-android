@@ -148,7 +148,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -415,6 +418,168 @@ fun YtmMediaCard(
     }
 }
 
+/**
+ * A track's credited artists as tappable names (desktop #944): linked ones open the
+ * artist, unlinked ones go to [onArtistClick] with a null id so the caller can resolve
+ * them from the song's own credits. Separators stay plain text.
+ */
+@Composable
+private fun ArtistCreditText(
+    track: FfiTrack,
+    onArtistClick: (String, String?) -> Unit,
+) {
+    val annotated = remember(track.artistsDetail) {
+        buildAnnotatedString {
+            track.artistsDetail.forEachIndexed { idx, link ->
+                if (idx > 0) append(", ")
+                val tag = pushStringAnnotation(tag = "artist", annotation = idx.toString())
+                withStyle(
+                    SpanStyle(
+                        color = if (link.id != null) YtmTokens.Text else YtmTokens.TextDim,
+                        textDecoration = if (link.id != null) androidx.compose.ui.text.style.TextDecoration.Underline else null,
+                    ),
+                ) {
+                    append(link.name)
+                }
+                pop(tag)
+            }
+        }
+    }
+    var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layout = it },
+        modifier = Modifier.pointerInput(annotated) {
+            detectTapGestures { offset ->
+                val result = layout ?: return@detectTapGestures
+                val position = result.getOffsetForPosition(offset)
+                annotated.getStringAnnotations(tag = "artist", start = position, end = position).firstOrNull()?.let { hit ->
+                    val link = track.artistsDetail.getOrNull(hit.item.toIntOrNull() ?: -1) ?: return@detectTapGestures
+                    onArtistClick(link.name, link.id)
+                }
+            }
+        },
+    )
+}
+
+/**
+ * A description with Wikipedia's closing credit as its own line of working links
+ * (desktop #811): "From Wikipedia" opens the article, the license name the license.
+ * Long bodies start cut to eight lines behind a More/Less toggle.
+ */
+@Composable
+fun NewPlaylistDialog(
+    accent: Color,
+    onDismiss: () -> Unit,
+    onCreate: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF515121A))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "New playlist",
+                style = MaterialTheme.typography.titleMedium,
+                color = YtmTokens.Text,
+                fontWeight = FontWeight.Bold,
+            )
+            androidx.compose.material3.OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = YtmTokens.TextDim)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onCreate(name) },
+                    enabled = name.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                ) {
+                    Text("Create")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun WikiCreditText(
+    text: String,
+    modifier: Modifier = Modifier,
+    bodyStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+) {
+    val (body, credit) = remember(text) { com.ytmrs.android.core.splitCredit(text) }
+    val context = LocalContext.current
+    var expanded by remember(text) { mutableStateOf(false) }
+    val long = body.length > 600
+    Column(modifier = modifier) {
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(
+                text = body,
+                style = bodyStyle.copy(color = YtmTokens.TextDim),
+                maxLines = if (expanded || !long) Int.MAX_VALUE else 8,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (long) {
+            Text(
+                text = if (expanded) "Less" else "More",
+                style = MaterialTheme.typography.labelMedium.copy(color = YtmTokens.Text),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+        if (credit.isNotEmpty()) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                for (part in credit.filter { it.words.isNotEmpty() }) {
+                    val url = part.url
+                    Text(
+                        text = part.words,
+                        style = MaterialTheme.typography.bodySmall.copy(color = YtmTokens.TextDim),
+                        textDecoration = if (url != null) androidx.compose.ui.text.style.TextDecoration.Underline else null,
+                        modifier = if (url != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                    }
+                                }
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                        } else {
+                            Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun YtmTrackRow(
@@ -427,6 +592,8 @@ fun YtmTrackRow(
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Tapping a credited artist: (name, linked profile id or null when unlinked). */
+    onArtistClick: ((String, String?) -> Unit)? = null,
 ) {
     val bg by animateColorAsState(
         targetValue = if (isPlayingThis) accent.copy(alpha = 0.16f) else rowColor,
@@ -519,12 +686,19 @@ fun YtmTrackRow(
             }
             if (track.artists.isNotBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = track.artists,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (onArtistClick != null && track.artistsDetail.isNotEmpty()) {
+                    ArtistCreditText(
+                        track = track,
+                        onArtistClick = onArtistClick,
+                    )
+                } else {
+                    Text(
+                        text = track.artists,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -1476,6 +1650,7 @@ fun ScopedKaraokeLyricsView(
     accent: Color,
     isTvMode: Boolean,
     modifier: Modifier = Modifier,
+    allowManualLyrics: Boolean = true,
 ) {
     // The player publishes a position tick every ~33ms. Collecting it raw here
     // recomposes this whole screen (and the lyrics tree) at ~30fps even though
@@ -1495,6 +1670,9 @@ fun ScopedKaraokeLyricsView(
     LaunchedEffect(playback.currentTrack?.id) {
         vm.player.ensureLyricsNow()
     }
+    val uiState by vm.ui.collectAsStateWithLifecycle()
+    var showLyricsSearch by remember { mutableStateOf(false) }
+    val track = playback.currentTrack
     KaraokeLyricsView(
         lyrics = playback.lyrics,
         loading = playback.lyricsLoading,
@@ -1503,7 +1681,25 @@ fun ScopedKaraokeLyricsView(
         isTvMode = isTvMode,
         onSeekMs = vm.player::seekTo,
         modifier = modifier,
+        fontFamily = com.ytmrs.android.ui.theme.lyricsFontFamily(uiState.lyricsFont),
+        onSearchLyricsClick = if (allowManualLyrics && track != null) ({ showLyricsSearch = true }) else null,
+        onResetLyricsClick = if (allowManualLyrics && track != null) ({
+            vm.player.clearCustomLyrics { res ->
+                res.fold(
+                    onSuccess = { vm.showToast("Automatic lyrics restored") },
+                    onFailure = { err -> vm.showToast(err.localizedMessage ?: "Couldn't reset lyrics") },
+                )
+            }
+        }) else null,
     )
+    if (showLyricsSearch && track != null) {
+        LyricsSearchDialog(
+            vm = vm,
+            track = track,
+            accent = accent,
+            onDismiss = { showLyricsSearch = false },
+        )
+    }
 }
 
 /**

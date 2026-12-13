@@ -24,6 +24,7 @@ class AutoLibraryTest {
         id = id,
         title = title,
         artists = "Artist $id",
+        artistsDetail = emptyList(),
         artistId = null,
         album = "Album $id",
         albumId = null,
