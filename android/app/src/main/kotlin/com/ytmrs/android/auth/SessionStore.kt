@@ -168,6 +168,16 @@ class SessionStore(context: Context) {
     fun getDownloadsOnMobileData(): Boolean = prefs.getBoolean(KEY_DOWNLOADS_MOBILE, false)
     fun setDownloadsOnMobileData(v: Boolean) = prefs.edit().putBoolean(KEY_DOWNLOADS_MOBILE, v).apply()
 
+    fun getChannelPageId(): String? =
+        prefs.getString(KEY_CHANNEL_PAGE_ID, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setChannelPageId(v: String?) {
+        prefs.edit().apply {
+            if (v.isNullOrBlank()) remove(KEY_CHANNEL_PAGE_ID)
+            else putString(KEY_CHANNEL_PAGE_ID, v)
+        }.apply()
+    }
+
     /** The resume-on-open snapshot (queue + position as JSON), written by the player. */
     fun getResumeSnapshot(): String? = prefs.getString(KEY_RESUME_SNAPSHOT, null)
     fun setResumeSnapshot(v: String?) {
@@ -326,6 +336,7 @@ class SessionStore(context: Context) {
         const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
         const val KEY_DOWNLOADS_MOBILE = "downloads_on_mobile_data"
         const val KEY_RESUME_SNAPSHOT = "resume_snapshot"
+        const val KEY_CHANNEL_PAGE_ID = "channel_page_id"
         const val KEY_RECENT_SEARCHES = "recent_searches"
         const val MAX_RECENT_SEARCHES = 20
 

@@ -1511,7 +1511,7 @@ private fun CollectionScreenBody(
 }
 
 @Composable
-private fun EditPlaylistDialog(
+fun EditPlaylistDialog(
     vm: MainViewModel,
     col: uniffi.ytm_android_ffi.FfiCollection,
     accent: Color,
@@ -1623,7 +1623,7 @@ private fun EditPlaylistDialog(
 }
 
 @Composable
-private fun SortPlaylistDialog(
+fun SortPlaylistDialog(
     sorts: List<uniffi.ytm_android_ffi.FfiPlaylistSort>,
     accent: Color,
     onDismiss: () -> Unit,
@@ -1666,7 +1666,7 @@ private fun SortPlaylistDialog(
 }
 
 @Composable
-private fun CollaborateDialog(
+fun CollaborateDialog(
     vm: MainViewModel,
     playlistId: String,
     accent: Color,

@@ -157,6 +157,8 @@ data class UiState(
     val proxyUrl: String = "",
     val listenBrainzToken: String = "",
     val downloadsOnMobileData: Boolean = false,
+    /** The brand channel being acted as (`null`: the Google account's own). */
+    val currentChannelPageId: String? = null,
     // ---- library extras ----
     val podcasts: List<FfiCard> = emptyList(),
     val podcastsLoading: Boolean = false,
@@ -264,6 +266,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             proxyUrl = repository.sessionStore.getProxyUrl(),
             listenBrainzToken = repository.sessionStore.getListenBrainzToken(),
             downloadsOnMobileData = repository.sessionStore.getDownloadsOnMobileData(),
+            currentChannelPageId = repository.sessionStore.getChannelPageId(),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -847,6 +850,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setListenBrainzToken(token: String) {
         repository.sessionStore.setListenBrainzToken(token)
         _ui.update { it.copy(listenBrainzToken = token) }
+    }
+
+    /** Act as another of the account's channels (Settings › Channel, desktop). */
+    fun switchChannel(pageId: String?, name: String) {
+        viewModelScope.launch {
+            repository.switchChannel(pageId).fold(
+                onSuccess = {
+                    repository.sessionStore.setChannelPageId(pageId)
+                    _ui.update {
+                        it.copy(
+                            currentChannelPageId = pageId,
+                            library = null,
+                            artist = null,
+                            collection = null,
+                        )
+                    }
+                    showToast("Acting as $name")
+                    loadHome(_ui.value.selectedMoodParams)
+                    if (_ui.value.currentRoute == AppRoute.Library) loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't switch channel") },
+            )
+        }
     }
 
     fun setDownloadsOnMobileData(on: Boolean) {

@@ -3,6 +3,17 @@ package com.ytmrs.android.ui.tv
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import androidx.compose.material.icons.rounded.AddCircle
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.OutlinedTextField
 import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -657,6 +668,11 @@ fun TvApp(
                                 vm.pushRoute(AppRoute.Collection(alid, isAlbum = true, title = track.album ?: "Album"))
                             }
                         },
+                        vm = vm,
+                        playlistId = ui.actionPlaylistId,
+                        setId = ui.actionSetId,
+                        beforeSetId = ui.actionBeforeSetId,
+                        afterSetId = ui.actionAfterSetId,
                     )
                 }
         
@@ -1545,7 +1561,14 @@ private fun TvHomeBody(
                 TvMoodChipsRow(feed.chips, accent) { chip -> vm.loadHome(chip.params) }
             }
         }
-        tvShelfItems(feed.shelves, playback.currentTrack?.id, accent, vm, "home")
+        tvShelfItems(
+            feed.shelves.filter { it.title !in ui.hiddenHomeSections },
+            playback.currentTrack?.id,
+            accent,
+            vm,
+            "home",
+            onHideSection = vm::hideHomeSection,
+        )
         if (ui.homeLoadingMore) {
             item(key = "loading-more", contentType = "loading") {
                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -2100,10 +2123,52 @@ private fun TvSearchBody(
                     )
                 }
             } else {
+                val visibleVideos = if (ui.hideVideosInSearch) emptyList() else res.videos
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
+                    if (ui.account.signedIn) {
+                        item(key = "search-scopes") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                for ((scope, label) in listOf("everywhere" to "Everywhere", "library" to "Your library", "uploads" to "Your uploads")) {
+                                    TvActionPill(label, null, accent, selected = ui.searchScope == scope, memoryKey = "search-scope-$scope") {
+                                        vm.setSearchScope(scope)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (ui.searchScope != "everywhere") {
+                        val scoped = ui.scopedResults
+                        if (ui.scopedLoading && scoped == null) {
+                            item(key = "search-scoped-loading") { TvLoadingBox(accent) }
+                        } else if (scoped != null) {
+                            val scopedTracks = scoped.tracks + scoped.episodes
+                            if (scoped.cards.isNotEmpty()) {
+                                item { TvCardRowSection("Pages", scoped.cards, accent) { vm.openCard(it) } }
+                            }
+                            itemsIndexed(
+                                items = scopedTracks,
+                                key = { idx, track -> "search-scoped-${track.id}-$idx" },
+                                contentType = { _, _ -> "track-row" },
+                            ) { idx, track ->
+                                TvTrackRow(
+                                    track = track,
+                                    index = idx + 1,
+                                    isPlaying = playback.currentTrack?.id == track.id,
+                                    accent = accent,
+                                    onClick = { playTrackAndOpenPlayer(vm, scopedTracks, idx, playback.currentTrack?.id) },
+                                    onMore = { vm.openTrackMenu(track) },
+                                )
+                            }
+                            if (scopedTracks.isEmpty() && scoped.cards.isEmpty() && !ui.scopedLoading) {
+                                item(key = "search-scoped-empty") {
+                                    Text("Nothing found in ${if (ui.searchScope == "uploads") "your uploads" else "your library"}", color = YtmTokens.TextDim)
+                                }
+                            }
+                        }
+                    } else {
                     // YouTube Music's own lead for the words typed (desktop #962).
                     if (res.showingFor != null) {
                         item(key = "search-showing-for") {
@@ -2145,19 +2210,34 @@ private fun TvSearchBody(
                     }
                     if (res.albums.isNotEmpty()) {
                         item { TvCardRowSection("Albums", res.albums, accent) { vm.openCard(it) } }
+                        item(key = "search-albums-all") {
+                            TvActionPill("Show all albums", null, accent, memoryKey = "search:all-albums") {
+                                vm.openSearchSection(ui.searchQuery, "albums")
+                            }
+                        }
                     }
                     if (res.artists.isNotEmpty()) {
                         item { TvCardRowSection("Artists", res.artists, accent) { vm.openCard(it) } }
+                        item(key = "search-artists-all") {
+                            TvActionPill("Show all artists", null, accent, memoryKey = "search:all-artists") {
+                                vm.openSearchSection(ui.searchQuery, "artists")
+                            }
+                        }
                     }
                     if (res.playlists.isNotEmpty()) {
                         item { TvCardRowSection("Playlists", res.playlists, accent) { vm.openCard(it) } }
+                        item(key = "search-playlists-all") {
+                            TvActionPill("Show all playlists", null, accent, memoryKey = "search:all-playlists") {
+                                vm.openSearchSection(ui.searchQuery, "playlists")
+                            }
+                        }
                     }
-                    if (res.videos.isNotEmpty()) {
+                    if (visibleVideos.isNotEmpty()) {
                         item(key = "search-videos-header") {
                             Text("Videos", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
                         }
                         itemsIndexed(
-                            items = res.videos,
+                            items = visibleVideos,
                             key = { idx, track -> "search-video-${track.id}-$idx" },
                             contentType = { _, _ -> "track-row" },
                         ) { idx, track ->
@@ -2166,11 +2246,22 @@ private fun TvSearchBody(
                                 index = idx + 1,
                                 isPlaying = playback.currentTrack?.id == track.id,
                                 accent = accent,
-                                onClick = { playTrackAndOpenPlayer(vm, res.videos, idx, playback.currentTrack?.id) },
+                                onClick = { playTrackAndOpenPlayer(vm, visibleVideos, idx, playback.currentTrack?.id) },
                                 onMore = { vm.openTrackMenu(track) },
                             )
                         }
+                        item(key = "search-videos-all") {
+                            TvActionPill("Show all videos", null, accent, memoryKey = "search:all-videos") {
+                                vm.openSearchSection(ui.searchQuery, "videos")
+                            }
+                        }
                     }
+                    item(key = "search-songs-all") {
+                        TvActionPill("Show all songs", null, accent, memoryKey = "search:all-songs") {
+                            vm.openSearchSection(ui.searchQuery, "songs")
+                        }
+                    }
+                    } // everywhere scope
                 }
             }
         }
@@ -2206,6 +2297,38 @@ private fun TvLibraryBody(
         return
     }
     var showCreatePlaylist by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (ui.showPodcasts) vm.loadPodcasts()
+        vm.loadUploads()
+    }
+    val uploadContext = LocalContext.current
+    val uploadScope = rememberCoroutineScope()
+    val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            uploadScope.launch {
+                val path = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        var displayName = "upload"
+                        uploadContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) displayName = cursor.getString(idx) ?: displayName
+                            }
+                        }
+                        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "upload" }
+                        val dest = java.io.File(uploadContext.cacheDir, "upload_$safeName")
+                        uploadContext.contentResolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { input.copyTo(it) }
+                        } ?: return@runCatching null
+                        dest.absolutePath
+                    }.getOrNull()
+                }
+                if (path != null) vm.uploadTrackFile(path) else vm.showToast("Couldn't read that file")
+            }
+        }
+    }
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(20.dp),
         contentPadding = PaddingValues(bottom = 32.dp),
@@ -2223,6 +2346,40 @@ private fun TvLibraryBody(
         }
         if (lib.artists.isNotEmpty()) {
             item { TvCardRowSection("Artists", lib.artists, accent) { vm.openCard(it) } }
+        }
+        if (ui.showPodcasts) {
+            if (ui.podcastsLoading && ui.podcasts.isEmpty()) {
+                item(key = "library-podcasts-loading") { TvLoadingBox(accent) }
+            } else if (ui.podcasts.isNotEmpty()) {
+                item { TvCardRowSection("Podcasts", ui.podcasts, accent) { vm.openCard(it) } }
+            }
+        }
+        item(key = "library-uploads-header") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Your uploads", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TvActionPill("Upload music", null, accent, memoryKey = "library:upload") {
+                    uploadLauncher.launch(arrayOf("audio/*"))
+                }
+            }
+        }
+        if (ui.uploads.isEmpty() && !ui.uploadsLoading) {
+            item(key = "library-uploads-empty") {
+                Text("Nothing uploaded yet", color = YtmTokens.TextDim)
+            }
+        }
+        itemsIndexed(
+            items = ui.uploads,
+            key = { idx, track -> "library-upload-${track.id}-$idx" },
+            contentType = { _, _ -> "track-row" },
+        ) { idx, track ->
+            TvTrackRow(
+                track = track,
+                index = idx + 1,
+                isPlaying = playback.currentTrack?.id == track.id,
+                accent = accent,
+                onClick = { playTrackAndOpenPlayer(vm, ui.uploads, idx, playback.currentTrack?.id) },
+                onMore = { vm.openTrackMenu(track, playlistId = "uploads") },
+            )
         }
         if (lib.history.isEmpty()) {
             item(key = "library-history-empty") {
@@ -2278,6 +2435,10 @@ private fun TvCollectionBody(
     }
     val col = ui.collection ?: return
     var showExport by remember(col.id) { mutableStateOf(false) }
+    var showEdit by remember(col.id) { mutableStateOf(false) }
+    var showSort by remember(col.id) { mutableStateOf(false) }
+    var showCollaborate by remember(col.id) { mutableStateOf(false) }
+    var showDelete by remember(col.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val playAllFocus = remember { FocusRequester() }
     // Saveable so returning from Now Playing (which disposes this tree) does
@@ -2330,6 +2491,29 @@ private fun TvCollectionBody(
                                 showExport = true
                             }
                         }
+                        if (ui.account.signedIn) {
+                            val saved = vm.collectionSaved(col)
+                            TvActionPill(
+                                label = if (saved) "Saved" else "Save",
+                                icon = if (saved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircle,
+                                accent = accent,
+                                selected = saved,
+                                memoryKey = "collection:save",
+                            ) {
+                                vm.toggleCollectionSaved(col)
+                            }
+                        }
+                    }
+                    if (col.owned && !col.isAlbum) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvActionPill("Edit", null, accent, memoryKey = "collection:edit") { showEdit = true }
+                            if (col.sorts.isNotEmpty()) {
+                                TvActionPill("Sort", null, accent, memoryKey = "collection:sort") { showSort = true }
+                            }
+                            TvActionPill("Collaborate", null, accent, memoryKey = "collection:collaborate") { showCollaborate = true }
+                            TvActionPill("Delete", null, accent, memoryKey = "collection:delete") { showDelete = true }
+                        }
                     }
                 }
             }
@@ -2345,9 +2529,69 @@ private fun TvCollectionBody(
                 isPlaying = playback.currentTrack?.id == track.id,
                 accent = accent,
                 onClick = { playTrackAndOpenPlayer(vm, col.tracks, idx, playback.currentTrack?.id) },
-                onMore = { vm.openTrackMenu(track) },
+                onMore = {
+                    if (col.owned && !col.isAlbum) {
+                        vm.openTrackMenu(
+                            track = track,
+                            playlistId = col.id,
+                            setId = col.setIds.getOrNull(idx),
+                            beforeSetId = col.setIds.getOrNull(idx - 1),
+                            afterSetId = col.setIds.getOrNull(idx + 2),
+                        )
+                    } else {
+                        vm.openTrackMenu(track)
+                    }
+                },
             )
         }
+    }
+
+    if (showEdit) {
+        com.ytmrs.android.ui.screens.EditPlaylistDialog(
+            vm = vm,
+            col = col,
+            accent = accent,
+            onDismiss = { showEdit = false },
+        )
+    }
+    if (showSort) {
+        com.ytmrs.android.ui.screens.SortPlaylistDialog(
+            sorts = col.sorts,
+            accent = accent,
+            onDismiss = { showSort = false },
+            onSelect = { sort ->
+                showSort = false
+                vm.sortPlaylist(col.id, sort.actionsJson, sort.name)
+            },
+        )
+    }
+    if (showCollaborate) {
+        com.ytmrs.android.ui.screens.CollaborateDialog(
+            vm = vm,
+            playlistId = col.id,
+            accent = accent,
+            onDismiss = { showCollaborate = false },
+        )
+    }
+    if (showDelete) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDelete = false },
+            title = { Text("Delete this playlist?") },
+            text = { Text("“${col.title}” will be deleted from your library. This can't be undone.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    showDelete = false
+                    vm.deletePlaylist(col.id)
+                }) {
+                    Text("Delete", color = Color(0xFFFF6B6B))
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showDelete = false }) {
+                    Text("Cancel", color = YtmTokens.TextDim)
+                }
+            },
+        )
     }
 
     if (showExport) {
@@ -2417,6 +2661,32 @@ private fun TvArtistBody(
                             playTrackAndOpenPlayer(vm, artist.topSongs, 0, playback.currentTrack?.id)
                         }
                     }
+                    if (ui.account.signedIn) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TvActionPill(
+                                label = if (artist.subscribed) "Subscribed" else "Subscribe",
+                                icon = if (artist.subscribed) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone,
+                                accent = accent,
+                                selected = artist.subscribed,
+                                memoryKey = "artist:subscribe",
+                            ) { vm.toggleSubscribe(artist) }
+                            var pinned by remember(artist.id) { mutableStateOf<Boolean?>(null) }
+                            LaunchedEffect(artist.id) {
+                                vm.repository.fetchSpeedDialPinned("artist", artist.id).onSuccess { pinned = it }
+                            }
+                            TvCircleIconBtn(
+                                icon = Icons.Rounded.PushPin,
+                                desc = if (pinned == true) "Unpin from Speed dial" else "Pin to Speed dial",
+                                accent = accent,
+                                active = pinned == true,
+                            ) {
+                                val nowPinned = pinned != true
+                                vm.setSpeedDial("artist", artist.id, nowPinned)
+                                pinned = nowPinned
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2439,7 +2709,16 @@ private fun TvArtistBody(
                 )
             }
         }
-        tvShelfItems(artist.shelves, playback.currentTrack?.id, accent, vm, "artist")
+        tvShelfItems(
+            artist.shelves,
+            playback.currentTrack?.id,
+            accent,
+            vm,
+            "artist",
+            releaseOverrides = ui.releaseOverrides,
+            releasesLoadingShelf = ui.releasesLoadingShelf,
+            onMoreReleases = { idx, source -> vm.loadMoreReleases(artist, idx, source) },
+        )
         val about = artist.description?.takeIf { it.isNotBlank() }
         if (about != null) {
             item(key = "artist-about") {
@@ -2505,6 +2784,126 @@ private fun TvSearchSectionBody(
             }
         }
     }
+}
+
+@Composable
+private fun TvTogglePill(
+    label: String,
+    checked: Boolean,
+    accent: Color,
+    memoryKey: String? = null,
+    onToggle: () -> Unit,
+) {
+    TvActionPill(
+        label = "$label: ${if (checked) "ON" else "OFF"}",
+        icon = null,
+        accent = accent,
+        selected = checked,
+        memoryKey = memoryKey,
+    ) { onToggle() }
+}
+
+@Composable
+private fun TvPickerRow(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String?,
+    accent: Color,
+    onSelect: (String) -> Unit,
+) {
+    Text(title, style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(items = options, key = { "picker-${it.first}" }, contentType = { "pill" }) { (key, label) ->
+            TvActionPill(
+                label = label,
+                icon = null,
+                accent = accent,
+                selected = selectedKey == key,
+            ) { onSelect(key) }
+        }
+    }
+}
+
+@Composable
+private fun TvStepperRow(
+    title: String,
+    valueLabel: String,
+    accent: Color,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvActionPill("−", null, accent) { onMinus() }
+        Text(valueLabel, style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text, fontWeight = FontWeight.SemiBold)
+        TvActionPill("+", null, accent) { onPlus() }
+    }
+}
+
+@Composable
+private fun TvTextInputDialog(
+    title: String,
+    initial: String,
+    accent: Color,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initial) { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(520.dp)
+                .clip(YtmTokens.PanelShape)
+                .background(Color(0xF5151219))
+                .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text, fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvActionPill("Save", null, accent, selected = true) { onSave(text) }
+                TvActionPill("Cancel", null, accent) { onDismiss() }
+            }
+        }
+    }
+}
+
+private suspend fun measureTvCache(context: android.content.Context): String =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val total = listOfNotNull(
+            context.cacheDir,
+            java.io.File(context.filesDir, "lyrics_cache"),
+            java.io.File(context.filesDir, "translations"),
+        ).sumOf { dir -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+        val label = when {
+            total < 1024 -> "$total B"
+            total < 1024 * 1024 -> "${total / 1024} KB"
+            total < 1024 * 1024 * 1024 -> String.format("%.1f MB", total / (1024.0 * 1024))
+            else -> String.format("%.2f GB", total / (1024.0 * 1024 * 1024))
+        }
+        "Cache: $label"
+    }
+
+private fun clearTvCaches(context: android.content.Context) {
+    Thread {
+        listOfNotNull(
+            java.io.File(context.filesDir, "lyrics_cache"),
+            java.io.File(context.filesDir, "translations"),
+        ).forEach { dir -> dir.listFiles()?.forEach { it.delete() } }
+        runCatching {
+            val loader = coil.Coil.imageLoader(context.applicationContext)
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
+    }.start()
 }
 
 @Composable
@@ -2584,6 +2983,116 @@ private fun TvSettingsBody(
                 ) {
                     vm.setLyricsFont(key)
                 }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Playback", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvTogglePill("Autoplay", ui.autoplay, accent, "settings:autoplay") { vm.setAutoplay(!ui.autoplay) }
+        TvTogglePill("Smart shuffle", ui.smartShuffle, accent, "settings:smart-shuffle") { vm.setSmartShuffle(!ui.smartShuffle) }
+        TvTogglePill("Resume on open", ui.resumeOnOpen, accent, "settings:resume") { vm.setResumeOnOpen(!ui.resumeOnOpen) }
+        TvTogglePill("Pick up queue from other devices", ui.pickUpQueue, accent, "settings:pickup") { vm.setPickUpQueue(!ui.pickUpQueue) }
+        TvTogglePill("Fade when pausing", ui.fadeWhenPausing, accent, "settings:fade-pause") { vm.setFadeWhenPausing(!ui.fadeWhenPausing) }
+        TvTogglePill("Keep screen on", ui.keepScreenOn, accent, "settings:keep-screen") { vm.setKeepScreenOn(!ui.keepScreenOn) }
+        TvTogglePill("Hide explicit songs", ui.hideExplicit, accent, "settings:hide-explicit") { vm.setHideExplicit(!ui.hideExplicit) }
+        TvTogglePill("Show podcasts", ui.showPodcasts, accent, "settings:podcasts") { vm.setShowPodcasts(!ui.showPodcasts) }
+        TvTogglePill("Show comments", ui.showComments, accent, "settings:comments") { vm.setShowComments(!ui.showComments) }
+        TvTogglePill("Restricted Mode", ui.restrictedMode, accent, "settings:restricted") { vm.setRestrictedMode(!ui.restrictedMode) }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Song ratings", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvTogglePill("Dislike button", ui.showDislikeButton, accent, "settings:dislike-button") { vm.setShowDislikeButton(!ui.showDislikeButton) }
+        TvTogglePill("Rating icons in lists", ui.ratingIconsInLists, accent, "settings:rating-icons") { vm.setRatingIconsInLists(!ui.ratingIconsInLists) }
+        TvTogglePill("Dim disliked songs", ui.dimDisliked, accent, "settings:dim-disliked") { vm.setDimDisliked(!ui.dimDisliked) }
+        TvTogglePill("Dislike skips to next", ui.skipDisliked, accent, "settings:skip-disliked") { vm.setSkipDisliked(!ui.skipDisliked) }
+        TvTogglePill("Hold to remove like", ui.holdToRemoveLike, accent, "settings:hold-like") { vm.setHoldToRemoveLike(!ui.holdToRemoveLike) }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Sound", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvPickerRow(
+            title = "Volume normalization",
+            options = listOf("off" to "Off", "normal" to "Normal", "quiet" to "Quiet"),
+            selectedKey = ui.normalization,
+            accent = accent,
+            onSelect = vm::setNormalization,
+        )
+        TvTogglePill("Equalizer", ui.eqEnabled, accent, "settings:eq") { vm.setEqEnabled(!ui.eqEnabled) }
+        if (ui.eqEnabled) {
+            TvPickerRow(
+                title = "EQ preset",
+                options = com.ytmrs.android.media.SoundPresets.PRESETS.map { it.first to it.second },
+                selectedKey = ui.eqPreset,
+                accent = accent,
+                onSelect = vm::setEqPreset,
+            )
+        }
+        TvPickerRow(
+            title = "Speed",
+            options = listOf(50, 75, 90, 100, 110, 125, 150, 175, 200).map { it.toString() to "${it / 100.0}×" },
+            selectedKey = ui.speedPercent.toString(),
+            accent = accent,
+            onSelect = { vm.setSpeedPercent(it.toIntOrNull() ?: 100) },
+        )
+        TvTogglePill("Keep pitch", ui.keepPitch, accent, "settings:keep-pitch") { vm.setKeepPitch(!ui.keepPitch) }
+        TvStepperRow("Transpose", "${ui.transposeSemitones} st", accent, { vm.setTransposeSemitones(ui.transposeSemitones - 1) }, { vm.setTransposeSemitones(ui.transposeSemitones + 1) })
+        TvPickerRow(
+            title = "Reverb",
+            options = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS,
+            selectedKey = ui.reverbPreset,
+            accent = accent,
+            onSelect = vm::setReverbPreset,
+        )
+
+        Spacer(Modifier.height(8.dp))
+        Text("Music videos", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvTogglePill("Play songs, not music videos", ui.songsNotVideos, accent, "settings:songs-not-videos") { vm.setSongsNotVideos(!ui.songsNotVideos) }
+        TvTogglePill("Show music videos", ui.showMusicVideos, accent, "settings:show-music-videos") { vm.setShowMusicVideos(!ui.showMusicVideos) }
+        TvTogglePill("Ambient light", ui.ambientLight, accent, "settings:ambient") { vm.setAmbientLight(!ui.ambientLight) }
+        TvTogglePill("Animated covers", ui.animatedCovers, accent, "settings:animated-covers") { vm.setAnimatedCovers(!ui.animatedCovers) }
+        TvTogglePill("Hide videos in search", ui.hideVideosInSearch, accent, "settings:hide-videos") { vm.setHideVideosInSearch(!ui.hideVideosInSearch) }
+        TvTogglePill("Skip non-music parts", ui.skipNonMusic, accent, "settings:skip-non-music") { vm.setSkipNonMusic(!ui.skipNonMusic) }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Lyrics", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvTogglePill("Romanization", ui.lyricsRomanization, accent, "settings:romanization") { vm.setLyricsRomanization(!ui.lyricsRomanization) }
+        TvTogglePill("Translation", ui.lyricsTranslation, accent, "settings:translation") { vm.setLyricsTranslation(!ui.lyricsTranslation) }
+        TvPickerRow(
+            title = "Translate into",
+            options = ui.contentLanguageOptions.map { it.code to it.label },
+            selectedKey = ui.lyricsTargetLanguage,
+            accent = accent,
+            onSelect = vm::setLyricsTargetLanguage,
+        )
+        TvTogglePill("NetEase lyrics", ui.neteaseLyrics, accent, "settings:netease") { vm.setNetEaseLyrics(!ui.neteaseLyrics) }
+        TvStepperRow("Lyrics text size", "${ui.lyricsTextSizePercent}%", accent, { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent - 10) }, { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent + 10) })
+        TvPickerRow(
+            title = "Line weight",
+            options = listOf(
+                "theme" to "App default", "light" to "Light", "regular" to "Regular",
+                "medium" to "Medium", "semibold" to "Semibold", "bold" to "Bold", "extra-bold" to "Extra bold",
+            ),
+            selectedKey = ui.lyricsLineWeight,
+            accent = accent,
+            onSelect = vm::setLyricsLineWeight,
+        )
+        TvStepperRow("Translation size", "${ui.lyricsTranslationSizePercent}%", accent, { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent - 10) }, { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent + 10) })
+        fun tvOffsetLabel(ms: Int): String = if (ms == 0) "0s" else String.format("%+.1fs", ms / 1000.0)
+        TvStepperRow("Timing offset", tvOffsetLabel(ui.lyricsOffsetMs), accent, { vm.setLyricsOffsets(ui.lyricsOffsetMs - 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) }, { vm.setLyricsOffsets(ui.lyricsOffsetMs + 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) })
+        TvStepperRow("Word-synced trim", tvOffsetLabel(ui.lyricsWordTrimMs), accent, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs - 100, ui.lyricsLineTrimMs) }, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs + 100, ui.lyricsLineTrimMs) })
+        TvStepperRow("Line-synced trim", tvOffsetLabel(ui.lyricsLineTrimMs), accent, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs - 100) }, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs + 100) })
+        Text("Lyrics sources", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        for ((key, label) in listOf(
+            "bLyrics-richsynced" to "Better Lyrics (rich)", "unison-richsynced" to "Unison (rich)",
+            "binimum-richsynced" to "BiniLyrics (rich)", "unison-wordsynced" to "Unison (word)",
+            "portato-richsynced" to "QQ Music (Portato)", "netease-wordsynced" to "NetEase (word)",
+            "bLyrics-synced" to "Better Lyrics (synced)", "unison-synced" to "Unison (synced)",
+            "binimum-synced" to "BiniLyrics (synced)", "lrclib-synced" to "LRCLib (synced)",
+            "legato-synced" to "KuGou (Legato)", "netease-synced" to "NetEase (synced)",
+            "original-retimed" to "Original (retimed)", "unison-plain" to "Unison (plain)",
+            "lrclib-plain" to "LRCLib (plain)", "netease-plain" to "NetEase (plain)", "yt-lyrics" to "YouTube Music",
+        )) {
+            TvTogglePill(label, key !in ui.lyricsDisabledProviders, accent, "settings:lyrics-source-$key") {
+                vm.setLyricsProviderEnabled(key, key in ui.lyricsDisabledProviders)
             }
         }
 
@@ -2683,6 +3192,131 @@ private fun TvSettingsBody(
             }
         }
 
+        Spacer(Modifier.height(8.dp))
+        Text("Appearance", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvPickerRow(
+            title = "Accent color",
+            options = listOf("cover" to "Cover art") + com.ytmrs.android.ui.theme.ACCENT_CHOICES.map { it.first to (com.ytmrs.android.ui.theme.ACCENT_LABELS[it.first] ?: it.first) },
+            selectedKey = ui.accentOverride,
+            accent = accent,
+            onSelect = vm::setAccentOverride,
+        )
+        TvPickerRow(
+            title = "App font",
+            options = LyricsFontChoices,
+            selectedKey = ui.appFont,
+            accent = accent,
+            onSelect = vm::setAppFont,
+        )
+
+        if (ui.account.signedIn) {
+            Spacer(Modifier.height(8.dp))
+            Text("Channel", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+            var channels by remember { mutableStateOf<List<uniffi.ytm_android_ffi.FfiChannel>>(emptyList()) }
+            LaunchedEffect(Unit) {
+                vm.repository.fetchChannels().onSuccess { channels = it }
+            }
+            if (channels.isEmpty()) {
+                Text("Couldn't list your channels", color = YtmTokens.TextFaint)
+            } else {
+                for (channel in channels) {
+                    val isCurrent = channel.pageId == ui.currentChannelPageId ||
+                        (channel.pageId == null && ui.currentChannelPageId == null)
+                    TvActionPill(
+                        label = (if (isCurrent) "● " else "") + channel.name + (channel.handle?.let { " ($it)" } ?: ""),
+                        icon = null,
+                        accent = accent,
+                        selected = isCurrent,
+                        memoryKey = "settings:channel-${channel.pageId ?: "own"}",
+                    ) {
+                        if (!isCurrent) vm.switchChannel(channel.pageId, channel.name)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Connections", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        var showLbDialog by remember { mutableStateOf(false) }
+        TvActionPill(
+            label = if (ui.listenBrainzToken.isBlank()) "ListenBrainz: connect" else "ListenBrainz: connected — change token",
+            icon = null,
+            accent = accent,
+            memoryKey = "settings:listenbrainz",
+        ) { showLbDialog = true }
+        if (showLbDialog) {
+            TvTextInputDialog(
+                title = "ListenBrainz user token",
+                initial = ui.listenBrainzToken,
+                accent = accent,
+                onSave = { token ->
+                    vm.setListenBrainzToken(token.trim())
+                    vm.showToast(if (token.isBlank()) "ListenBrainz disconnected" else "ListenBrainz connected")
+                    showLbDialog = false
+                },
+                onDismiss = { showLbDialog = false },
+            )
+        }
+        TvPickerRow(
+            title = "Proxy (restart to apply)",
+            options = listOf("off" to "Off", "system" to "System", "custom" to "Custom"),
+            selectedKey = ui.proxyMode,
+            accent = accent,
+            onSelect = { vm.setProxy(it, ui.proxyUrl) },
+        )
+        if (ui.proxyMode == "custom") {
+            var showProxyDialog by remember { mutableStateOf(false) }
+            TvActionPill("Proxy address: ${ui.proxyUrl.ifBlank { "not set" }}", null, accent, memoryKey = "settings:proxy-url") {
+                showProxyDialog = true
+            }
+            if (showProxyDialog) {
+                TvTextInputDialog(
+                    title = "Proxy address",
+                    initial = ui.proxyUrl,
+                    accent = accent,
+                    onSave = { url ->
+                        vm.setProxy("custom", url.trim())
+                        showProxyDialog = false
+                    },
+                    onDismiss = { showProxyDialog = false },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("General", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvPickerRow(
+            title = "Open on",
+            options = listOf("home" to "Home", "library" to "Library", "search" to "Search", "explore" to "Explore"),
+            selectedKey = ui.startPage,
+            accent = accent,
+            onSelect = vm::setStartPage,
+        )
+        TvTogglePill("Copy as YouTube links", ui.youtubeLinks, accent, "settings:youtube-links") { vm.setYoutubeLinks(!ui.youtubeLinks) }
+        if (ui.hiddenHomeSections.isNotEmpty()) {
+            Text("Hidden on Home", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+            for (title in ui.hiddenHomeSections.sorted()) {
+                TvActionPill("Show $title", null, accent, memoryKey = "settings:unhide-$title") {
+                    vm.showHomeSection(title)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Advanced", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvTogglePill("Download on mobile data", ui.downloadsOnMobileData, accent, "settings:downloads-mobile") { vm.setDownloadsOnMobileData(!ui.downloadsOnMobileData) }
+        var cacheLabel by remember { mutableStateOf("Cache: measuring") }
+        val cacheContext = LocalContext.current
+        LaunchedEffect(Unit) {
+            cacheLabel = measureTvCache(cacheContext)
+        }
+        Text(cacheLabel, color = YtmTokens.TextFaint)
+        TvActionPill("Clear cache", null, accent, memoryKey = "settings:clear-cache") {
+            clearTvCaches(cacheContext)
+            vm.showToast("Cache cleared")
+            cacheLabel = "Cache: cleared"
+        }
+
         ui.coreInfo?.let { info ->
             Spacer(Modifier.height(8.dp))
             Text(
@@ -2723,23 +3357,39 @@ private fun LazyListScope.tvShelfItems(
     accent: Color,
     vm: MainViewModel,
     keyPrefix: String,
+    releaseOverrides: Map<Int, com.ytmrs.android.ui.ReleaseOverride> = emptyMap(),
+    releasesLoadingShelf: Int = -1,
+    onMoreReleases: ((Int, uniffi.ytm_android_ffi.FfiReleaseSource) -> Unit)? = null,
+    onHideSection: ((String) -> Unit)? = null,
 ) {
     shelves.forEachIndexed { shelfIndex, shelf ->
         val prefix = "$keyPrefix-$shelfIndex"
+        val override = releaseOverrides[shelfIndex]
+        val effectiveSource = override?.nextSource ?: shelf.releaseSource
         if (shelf.title.isNotBlank()) {
             item(key = "$prefix-header", contentType = "shelf-header") {
-                Text(
-                    text = shelf.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = YtmTokens.Text,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 14.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = shelf.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = YtmTokens.Text,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 14.dp).weight(1f),
+                    )
+                    if (onHideSection != null) {
+                        TvCircleIconBtn(
+                            icon = Icons.Rounded.VisibilityOff,
+                            desc = "Hide section",
+                            accent = accent,
+                        ) { onHideSection(shelf.title) }
+                    }
+                }
             }
         }
-        if (shelf.cards.isNotEmpty()) {
+        val effectiveCards = shelf.cards + override?.cards.orEmpty()
+        if (effectiveCards.isNotEmpty()) {
             item(key = "$prefix-cards", contentType = "card-row") {
-                TvCardRow(shelf.cards, accent) { vm.openCard(it) }
+                TvCardRow(effectiveCards, accent) { vm.openCard(it) }
             }
         }
         itemsIndexed(
@@ -2755,6 +3405,18 @@ private fun LazyListScope.tvShelfItems(
                 onClick = { playTrackAndOpenPlayer(vm, shelf.tracks, idx, playingTrackId) },
                 onMore = { vm.openTrackMenu(track) },
             )
+        }
+        if (onMoreReleases != null && effectiveSource != null) {
+            item(key = "$prefix-more-releases", contentType = "pill") {
+                TvActionPill(
+                    label = if (releasesLoadingShelf == shelfIndex) "Loading…" else "More releases",
+                    icon = null,
+                    accent = accent,
+                    memoryKey = "$prefix-more-releases",
+                ) {
+                    onMoreReleases(shelfIndex, effectiveSource)
+                }
+            }
         }
     }
 }
@@ -3083,17 +3745,26 @@ private fun TvNowPlayingScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    DisposableEffect(context) {
+    val uiState by vm.ui.collectAsStateWithLifecycle()
+    DisposableEffect(context, uiState.keepScreenOn) {
         val window = context.findActivity()?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (uiState.keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
     val track = playback.currentTrack ?: return
-    var rightTab by remember { mutableIntStateOf(0) } // 0 = Karaoke Lyrics, 1 = Up Next
+    val panelTabs = listOf("Lyrics", "Up Next", "Related") + if (uiState.showComments) listOf("Comments") else emptyList()
+    var rightTab by remember { mutableIntStateOf(0) } // index into panelTabs
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(track.id, rightTab) {
+        if (panelTabs.getOrNull(rightTab) == "Related") vm.loadRelated(track.id)
+    }
     val playPauseFocus = remember { FocusRequester() }
     val fullscreenFocus = remember { FocusRequester() }
 
@@ -3224,6 +3895,15 @@ private fun TvNowPlayingScreen(
                                 size = coverSide,
                                 shape = YtmTokens.CoverShape,
                             )
+                            val canvasUrl = playback.canvasClipUrl
+                            if (canvasUrl != null) {
+                                com.ytmrs.android.ui.components.CanvasCover(
+                                    clipUrl = canvasUrl,
+                                    modifier = Modifier
+                                        .size(coverSide)
+                                        .clip(YtmTokens.CoverShape),
+                                )
+                            }
                         }
                     }
                 }
@@ -3255,7 +3935,11 @@ private fun TvNowPlayingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (rightTab == 0) "Lyrics" else "Up Next (${playback.queue.size})",
+                        text = when (panelTabs.getOrNull(rightTab)) {
+                            "Up Next" -> "Up Next (${playback.queue.size})"
+                            null -> "Lyrics"
+                            else -> panelTabs[rightTab]
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = YtmTokens.Text,
                         fontWeight = FontWeight.Bold,
@@ -3272,15 +3956,36 @@ private fun TvNowPlayingScreen(
                         .background(YtmTokens.GlassPanel)
                         .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape),
                 ) {
-                    if (rightTab == 0) {
-                        ScopedKaraokeLyricsView(
-                            vm = vm,
-                            playback = playback,
-                            accent = accent,
-                            isTvMode = true,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
+                    when (panelTabs.getOrNull(rightTab)) {
+                        "Related" -> {
+                            if (uiState.relatedLoading && uiState.relatedShelves.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    TvLoadingBox(accent)
+                                }
+                            } else if (uiState.relatedShelves.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("Nothing related found", color = YtmTokens.TextDim)
+                                }
+                            } else {
+                                LazyColumn(
+                                    contentPadding = PaddingValues(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    tvShelfItems(uiState.relatedShelves, playback.currentTrack?.id, accent, vm, "related")
+                                }
+                            }
+                        }
+                        "Comments" -> {
+                            com.ytmrs.android.ui.components.CommentsTab(
+                                vm = vm,
+                                ui = uiState,
+                                playback = playback,
+                                accent = accent,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        "Up Next" -> {
                         // Opens on the playing song and follows it as playback
                         // advances. No hand-scroll pause or jump pill here: the
                         // remote navigates by focus, which the follow state
@@ -3310,6 +4015,16 @@ private fun TvNowPlayingScreen(
                                     onMore = { vm.openTrackMenu(qTrack) },
                                 )
                             }
+                        }
+                        }
+                        else -> {
+                            ScopedKaraokeLyricsView(
+                                vm = vm,
+                                playback = playback,
+                                accent = accent,
+                                isTvMode = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
                 }
@@ -3434,12 +4149,23 @@ private fun TvNowPlayingScreen(
                         active = playback.repeatMode != RepeatMode.Off,
                     ) { vm.player.cycleRepeatMode() }
 
+                    if (uiState.showDislikeButton) {
+                        TvCircleIconBtn(
+                            icon = Icons.Rounded.ThumbDown,
+                            desc = "Dislike",
+                            accent = accent,
+                            active = playback.rating == uniffi.ytm_android_ffi.FfiSongRating.DISLIKE,
+                        ) { vm.player.onDislikeClicked() }
+                    }
+
                     TvCircleIconBtn(
                         icon = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         desc = "Like",
                         accent = accent,
                         active = track.liked,
-                    ) { vm.player.toggleCurrentLike() }
+                    ) {
+                        vm.player.toggleCurrentLike()?.let { vm.showToast(it) }
+                    }
                 }
 
                 Box(
@@ -3469,14 +4195,25 @@ private fun TvNowPlayingScreen(
                                 accent = accent,
                             ) { onSetVideoFullscreen(true) }
                         }
-                        // Toggles the queue panel above; lit while Up Next is
-                        // showing, pressed again to go back to Lyrics.
+                        TvCircleIconBtn(
+                            icon = Icons.Rounded.Bedtime,
+                            desc = "Sleep timer",
+                            accent = accent,
+                            active = playback.sleepTimerEndsAtMs > 0L || playback.sleepAtSongEnd,
+                        ) { showSleepDialog = true }
+                        TvCircleIconBtn(
+                            icon = Icons.Rounded.Speed,
+                            desc = "Speed ${uiState.speedPercent / 100.0}×",
+                            accent = accent,
+                            active = uiState.speedPercent != 100,
+                        ) { showSpeedDialog = true }
+                        // Cycles the side panel: Lyrics → Up Next → Related → Comments.
                         TvCircleIconBtn(
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                            desc = "Up Next",
+                            desc = panelTabs.getOrNull((rightTab + 1) % panelTabs.size) ?: "Up Next",
                             accent = accent,
-                            active = rightTab == 1,
-                        ) { rightTab = if (rightTab == 1) 0 else 1 }
+                            active = rightTab != 0,
+                        ) { rightTab = (rightTab + 1) % panelTabs.size }
                     }
                 }
             }
@@ -3491,6 +4228,22 @@ private fun TvNowPlayingScreen(
             accent = accent,
             onSelect = vm.player::setVideoQuality,
             onDismiss = { showQualityDialog = false },
+        )
+    }
+    if (showSleepDialog) {
+        com.ytmrs.android.ui.components.SleepTimerDialog(
+            vm = vm,
+            playback = playback,
+            accent = accent,
+            onDismiss = { showSleepDialog = false },
+        )
+    }
+    if (showSpeedDialog) {
+        com.ytmrs.android.ui.components.SpeedEffectsDialog(
+            vm = vm,
+            ui = uiState,
+            accent = accent,
+            onDismiss = { showSpeedDialog = false },
         )
     }
 }
@@ -3626,7 +4379,22 @@ private fun TvTrackActionsDialog(
     onStartRadio: () -> Unit,
     onOpenArtist: (() -> Unit)?,
     onOpenAlbum: (() -> Unit)?,
+    vm: MainViewModel? = null,
+    playlistId: String? = null,
+    setId: String? = null,
+    beforeSetId: String? = null,
+    afterSetId: String? = null,
 ) {
+    var showAddToPlaylist by remember(track.id) { mutableStateOf(false) }
+    var showCredits by remember(track.id) { mutableStateOf(false) }
+    var songSaved by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    var speedPinned by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    val context = LocalContext.current
+    LaunchedEffect(track.id, vm) {
+        if (vm == null) return@LaunchedEffect
+        vm.repository.fetchSongSaved(track.id).onSuccess { songSaved = it }
+        vm.repository.fetchSpeedDialPinned("song", track.id).onSuccess { speedPinned = it }
+    }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -3646,8 +4414,72 @@ private fun TvTrackActionsDialog(
             TvSimpleRow("Start radio", accent, onStartRadio)
             onOpenArtist?.let { TvSimpleRow("Go to artist", accent, it) }
             onOpenAlbum?.let { TvSimpleRow("Go to album", accent, it) }
+            if (vm != null) {
+                TvSimpleRow("Add to playlist", accent) { showAddToPlaylist = true }
+                if (songSaved != null) {
+                    TvSimpleRow(if (songSaved == true) "Saved to library" else "Save to library", accent) {
+                        vm.saveSongToggle(track, songSaved != true) { saved -> songSaved = saved }
+                    }
+                }
+                if (speedPinned != null) {
+                    TvSimpleRow(if (speedPinned == true) "Unpin from Speed dial" else "Pin to Speed dial", accent) {
+                        val nowPinned = speedPinned != true
+                        vm.setSpeedDial("song", track.id, nowPinned)
+                        speedPinned = nowPinned
+                    }
+                }
+                TvSimpleRow("Song credits", accent) { showCredits = true }
+                TvSimpleRow("Share", accent) {
+                    runCatching {
+                        context.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, vm.songLink(track.id))
+                                },
+                                "Share",
+                            ),
+                        )
+                    }
+                    onDismiss()
+                }
+                if (playlistId != null && playlistId != "uploads" && setId != null) {
+                    TvSimpleRow("Move up", accent) {
+                        vm.moveTrackInPlaylist(playlistId, setId, beforeSetId)
+                        onDismiss()
+                    }
+                    TvSimpleRow("Move down", accent) {
+                        vm.moveTrackInPlaylist(playlistId, setId, afterSetId)
+                        onDismiss()
+                    }
+                    TvSimpleRow("Remove from this playlist", accent) {
+                        vm.removeFromPlaylistAction(playlistId, track, setId)
+                        onDismiss()
+                    }
+                }
+                if (playlistId == "uploads") {
+                    TvSimpleRow("Delete upload", accent) {
+                        vm.deleteUpload(track)
+                        onDismiss()
+                    }
+                }
+            }
             TvSimpleRow("Cancel", accent, onDismiss)
         }
+    }
+    if (vm != null && showAddToPlaylist) {
+        com.ytmrs.android.ui.components.AddToPlaylistSheet(
+            vm = vm,
+            track = track,
+            onDismiss = { showAddToPlaylist = false },
+        )
+    }
+    if (vm != null && showCredits) {
+        com.ytmrs.android.ui.components.SongCreditsDialog(
+            vm = vm,
+            track = track,
+            onDismiss = { showCredits = false },
+        )
     }
 }
 
