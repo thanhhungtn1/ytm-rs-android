@@ -7,11 +7,13 @@
   <p>
     <img src="https://img.shields.io/badge/Android-API%2026%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android API 26+">
     <img src="https://img.shields.io/badge/phone%20%C2%B7%20TV%20%C2%B7%20Auto-333?style=flat-square" alt="Phone, TV and Android Auto">
+    <a href="https://github.com/thanhhungtn1/ytm-rs-android/releases/latest"><img src="https://img.shields.io/github/v/release/thanhhungtn1/ytm-rs-android?style=flat-square&color=333&label=Android%20release" alt="Latest Android release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/thanhhungtn1/ytm-rs-android?style=flat-square&color=333" alt="License: GPL-3.0"></a>
     <a href="https://github.com/grapedjuice/ytm-rs"><img src="https://img.shields.io/badge/upstream-grapedjuice%2Fytm--rs-5865f2?style=flat-square" alt="Forked from grapedjuice/ytm-rs"></a>
   </p>
 
   <p>
+    <a href="https://github.com/thanhhungtn1/ytm-rs-android/releases/latest">Download for Android</a> ·
     <a href="https://github.com/grapedjuice/ytm-rs">Upstream ytm-rs</a> ·
     <a href="#building-the-android-app">Build Android</a> ·
     <a href="#android-features">Android features</a> ·
@@ -27,6 +29,7 @@
 ## Table of contents
 
 - [About this fork](#about-this-fork)
+- [Installing the Android app](#installing-the-android-app)
 - [Android features](#android-features)
 - [What's not on Android yet](#whats-not-on-android-yet)
 - [Repository layout](#repository-layout)
@@ -49,14 +52,24 @@ This fork keeps that desktop app as-is and adds a **separate Android build** nex
 
 The Android app is versioned separately from the desktop app (see `versionName` in [`android/app/build.gradle.kts`](android/app/build.gradle.kts)), and it is built separately: the Rust core must be compiled for Android ABIs first, then the APK is assembled with Gradle. See [Building the Android app](#building-the-android-app).
 
-The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream desktop [v0.4.2](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2); see [CHANGELOG.md](CHANGELOG.md) for its notes. Android tags use the `android-v` prefix so they don't trigger upstream's desktop release workflow, which is disabled on this fork (it stays upstream-only; see `.github/workflows/release.yml`).
+The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream desktop [v0.4.2](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2), the latest upstream release; see [CHANGELOG.md](CHANGELOG.md) for its notes. Android tags use the `android-v` prefix so they don't trigger upstream's desktop release workflow, which is disabled on this fork (it stays upstream-only; see `.github/workflows/release.yml`).
+
+## Installing the Android app
+
+The current Android release is [ytm-rs for Android 0.1.0](https://github.com/thanhhungtn1/ytm-rs-android/releases/tag/android-v0.1.0) — or grab whatever is newest from [Releases](https://github.com/thanhhungtn1/ytm-rs-android/releases/latest):
+
+- **`ytm-rs-android-0.1.0.apk`** — one universal APK (`arm64-v8a` for most phones and TVs, `armeabi-v7a` for older devices, `x86_64` for emulators). Android 8.0 (API 26) or newer is required. Download it, allow installs from your browser or Files app if prompted, and open it.
+- **`ytm-rs-android-0.1.0.apk.sha256`** — the APK's SHA-256 checksum, for verifying your download.
+
+> [!WARNING]
+> Release APKs currently sign with a **debug key** (see the warning under [Building the Android app](#building-the-android-app)), because that is the current release signing configuration. Sideloading works fine, but they are not Play Store builds, and if the signing key changes between builds you may need to uninstall the old APK first. There is no Android auto-update yet — download the new APK over the old one.
 
 ## Android features
 
 **One APK, three screens**
 
-- **Phone:** Home with mood chips and shelves, Explore (new releases, charts, moods), search with suggestions and YouTube Music's own top result, your library (playlists, saved albums, followed artists, history), album/playlist and artist pages, and a Now playing screen with queue access.
-- **Android TV:** a 10-foot Leanback layout with full D-pad/remote navigation, a Home hero, and cheaper animations tuned for TV hardware. The remote's Search key (and system search) opens voice search.
+- **Phone:** Home with mood chips and shelves, Explore (ranked new releases, charts, mood groups, shelf straplines), search with suggestions, YouTube Music's own top result and search scopes, your library (playlists, saved albums, followed artists, history, podcasts, uploads, and downloads), album/playlist and artist pages (About, credits, readable play/subscriber/listener counts), related and comments panels, and a Now playing screen with queue access.
+- **Android TV:** a 10-foot Leanback layout with full D-pad/remote navigation, a Home hero, panel tabs for Related and Comments, the full track-action set (including sleep timer and speed), artist subscribe/pin/more-releases and collection Save actions, the full settings surface, and cheaper animations tuned for TV hardware. The remote's Search key (and system search) opens voice search.
 - **Car box / head unit:** a wide-screen layout for ≥600dp displays with an optional high-contrast mode.
 - **Android Auto / AAOS:** the playback service also publishes a media library (Home, Explore, Library, playlists, albums, artists, history, moods), so the car renders its own browse UI - and voice actions like "play \<song\>" work in the car.
 
@@ -64,12 +77,13 @@ The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream des
 
 - Background playback through a Media3/ExoPlayer foreground service with media-session notifications; music keeps playing with the screen off or the app swiped away.
 - Song radio, shuffle, queue editing, like/dislike ratings synced to your account, and explicit-song marking.
-- Songs play as their album recordings; where a song has an official music video, the video version can be opened (with fullscreen on phone) and switched back.
-- Karaoke-style synced lyrics with word-by-word timing, romanization and translation where the source provides them, over an animated artwork backdrop that follows the accent color of the artwork.
+- Songs play as their album recordings; where a song has an official music video, the video version can be opened (with fullscreen on phone, and picture-in-picture from the video HUD) and switched back.
+- **Offline downloads** on a Media3 DownloadManager over the shared stream cache: a fresh signed URL per open, offline playback from cache, and mobile-data gating.
+- Karaoke-style synced lyrics with word-by-word timing, romanization and translation where the source provides them, over an animated artwork backdrop that follows the accent color of the artwork. Manual multi-provider lyrics search, local `.lrc`/plain-text lyrics import, a separate lyrics font setting, and the screen stays awake while reading lyrics, even paused.
 - **Voice search** on phone, TV and car, with an automatic (device) or hand-picked spoken language.
 - **Recognize song:** records a short clip from the microphone and identifies it (Shazam fingerprinting in the Rust core), then matches it to a YouTube Music track you can play, queue, or search.
 - **Song info locale:** pick the language and country YouTube is asked for (or leave it automatic from your device), so titles, shelves and charts come in your language where YouTube has them.
-- **Playlist export** as CSV or JSON, whole and in order.
+- **Playlist import and export:** import a playlist file (this app's CSV/JSON exports taken as-is by video id; foreign rows matched by search with a duration check), and export playlists as CSV or JSON, whole and in order.
 
 **Sign-in**
 
@@ -79,16 +93,17 @@ The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream des
 
 ## What's not on Android yet
 
-Some upstream desktop features are not part of the Android build: Listen together jams, Last.fm / ListenBrainz scrobbling and Discord Rich Presence, AirPlay/Chromecast output, the equalizer, and Spotify transfer. (Offline downloads are included since the `TV parity and offline downloads` pass.) The Android build follows the desktop app's direction, but feature parity is not complete - check the upstream repo for the desktop list.
+Some upstream desktop features are not part of the Android build: Listen together jams, Last.fm / ListenBrainz scrobbling and Discord Rich Presence, AirPlay/Chromecast output, the equalizer, and Spotify transfer. The Android build follows the desktop app's direction, but feature parity is not complete - check the upstream repo for the desktop list.
 
 ## Repository layout
 
 | Path | What lives there |
 | --- | --- |
 | `src/` | Upstream desktop app (Rust + egui). Unchanged by this fork except for keeping pace with upstream. |
-| `crates/ytm-core/` | Fork addition: the shared pure-Rust engine extracted for mobile - Innertube browsing/search/library, stream and video resolution, lyrics, cover-art accent colors, Shazam recognition, playlist export. |
+| `crates/ytm-core/` | Fork addition: the shared pure-Rust engine extracted for mobile - Innertube browsing/search/library, stream and video resolution, lyrics (with its on-disk cache), cover-art accent colors, Shazam recognition, playlist import/export, SponsorBlock/canvas/translate ports. |
 | `crates/ytm-android-ffi/` | Fork addition: the UniFFI bridge (`ytm_android_ffi`) plus the `uniffi-bindgen` binary that generates the Kotlin bindings. |
-| `android/` | Fork addition: the Kotlin/Compose Android app - phone, TV and car-box UIs, `PlaybackService` (Media3 + Android Auto), WebView/QR sign-in, voice search, recognize-song capture. |
+| `android/` | Fork addition: the Kotlin/Compose Android app - phone, TV and car-box UIs, `PlaybackService` (Media3 + Android Auto), offline downloads, WebView/QR sign-in, voice search, recognize-song capture. |
+| `CHANGELOG.md` | Android release notes, newest first. The `.github/workflows/android-release.yml` workflow publishes each `android-v<versionName>` tag's section as its GitHub release notes. |
 | `android/app/src/main/jniLibs/`, `android/app/src/main/java/uniffi/` | **Generated** by `build-rust.ps1`; gitignored, never commit them. |
 | `server/`, `linux/`, `macos/`, `installer/`, `site/` | Upstream desktop pieces (Listen together relay, packaging, website). |
 | `locales/` | Upstream desktop translations. Android strings live in `android/app/src/main/res/values/`. |
@@ -125,17 +140,21 @@ Without `-Release` you get a debug core. To build only one ABI (faster iteration
 .\android\build-rust.ps1 -Release -Abis arm64-v8a
 ```
 
-On macOS/Linux there is no script yet; run the same two commands by hand:
+On macOS/Linux there is no script yet; run the same commands by hand (this is also what `.github/workflows/android-release.yml` runs). The host build is only for UniFFI metadata extraction, because the release-profile `.so` is stripped:
 
 ```sh
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
   -o android/app/src/main/jniLibs --platform 26 \
   build --manifest-path crates/Cargo.toml -p ytm-android-ffi --release
 
+cargo build --manifest-path crates/Cargo.toml -p ytm-android-ffi
+
 cargo run --manifest-path crates/Cargo.toml --bin uniffi-bindgen -- generate \
-  --library android/app/src/main/jniLibs/arm64-v8a/libytm_android_ffi.so \
+  --library crates/target/debug/libytm_android_ffi.so \
   --language kotlin --out-dir android/app/src/main/java
 ```
+
+On macOS the host library is `crates/target/debug/libytm_android_ffi.dylib` instead of `.so`.
 
 Re-run this step whenever anything under `crates/` changes.
 
@@ -167,6 +186,10 @@ adb shell am start -n com.ytmrs.android/.MainActivity
 cd crates; cargo test                     # Rust core (ytm-core, ytm-android-ffi)
 cd ../android; .\gradlew.bat :app:testDebugUnitTest
 ```
+
+### Releasing Android
+
+To cut an Android release: bump `versionName`/`versionCode` in `android/app/build.gradle.kts`, add that version's section to [CHANGELOG.md](CHANGELOG.md), then tag `android-v<versionName>` (for example `android-v0.1.0`) and push the tag. The Android Release workflow builds the APK on a runner, attaches it and its SHA-256 to a draft GitHub release titled "ytm-rs for Android \<version\>", and publishes it as the latest release. The `android-v` prefix keeps the tag out of upstream's desktop `v*` workflow. A manual workflow_dispatch run only builds the APK as a workflow artifact and publishes nothing.
 
 ## The desktop app
 
