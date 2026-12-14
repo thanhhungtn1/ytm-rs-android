@@ -1,0 +1,149 @@
+name: Android Release
+
+# The first Android release (0.1.0, tracking upstream desktop v0.4.2) and the
+# ones after it: build the shared Rust core for the Android ABIs, generate the
+# UniFFI Kotlin bindings, assemble the release APK, and attach the APK (plus
+# its SHA-256) to the GitHub release for the tag.
+#
+# Android tags are `android-v<versionName>` (versionName lives in
+# android/app/build.gradle.kts) so they never match the desktop workflow's
+# `v*` tags in release.yml, which stays upstream-only (see the guard there).
+# A tagged run creates the release as a draft, attaches the files, and only
+# then publishes it, so nobody downloads a release without its APK. A manual
+# run (workflow_dispatch) only builds and uploads the APK as a workflow
+# artifact; it publishes nothing.
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Never cancel a release build halfway through publishing.
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # The tag must name the version the APK will carry, as the desktop
+      # workflow checks its tag against Cargo.toml. versionName is this
+      # fork's own version (0.1.0 for the first release, tracking upstream
+      # desktop v0.4.2); see CHANGELOG.md.
+      - id: v
+        run: |
+          version=$(grep -m1 'versionName' android/app/build.gradle.kts | cut -d'"' -f2)
+          echo "versionName in android/app/build.gradle.kts: $version"
+          [ -n "$version" ] || { echo "could not read versionName"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "android-v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match android-v$version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle.kts
+            android/**/*.gradle.kts
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+
+      # compileSdk/targetSdk 35, and the NDK the local build uses (27.3...).
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.1 build-tools;36.0.0 ndk;27.3.13750724
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      # rquickjs bindgen needs libclang, as on the Windows build (build-rust.ps1).
+      - name: Install libclang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      # Step 1 of README "Building the Android app", Linux form, in release
+      # mode: cargo-ndk for arm64-v8a, armeabi-v7a and x86_64 (emulators) at
+      # platform 26 (minSdk), then an unstripped host build for UniFFI
+      # metadata extraction, because the release-profile .so is stripped.
+      - name: Build the Rust core and Kotlin bindings
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o android/app/src/main/jniLibs --platform 26 \
+            build --manifest-path crates/Cargo.toml -p ytm-android-ffi --release
+          cargo build --manifest-path crates/Cargo.toml -p ytm-android-ffi
+          cargo run --manifest-path crates/Cargo.toml --bin uniffi-bindgen -- generate \
+            --library crates/target/debug/libytm_android_ffi.so \
+            --language kotlin --out-dir android/app/src/main/java
+
+      - name: Test the Rust core
+        run: cargo test --manifest-path crates/Cargo.toml
+
+      # Step 2 of the README: assemble the release APK. The release build
+      # currently signs with the debug key (see the warning in CHANGELOG.md),
+      # so it sideloads but is not Play Store-ready.
+      - name: Build the release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Package the APK and its checksum
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "dist/ytm-rs-android-$VERSION.apk"
+          (cd dist && sha256sum "ytm-rs-android-$VERSION.apk" > "ytm-rs-android-$VERSION.apk.sha256")
+          ls -l dist
+          cat "dist/ytm-rs-android-$VERSION.apk.sha256"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: android-${{ steps.v.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+      # Notes come from this version's section in CHANGELOG.md, the same
+      # text that is reviewed in the repo. The release stays a draft until
+      # the APK and checksum are attached, then is published as latest.
+      - name: Publish the GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          awk -v ver="$VERSION" '
+            index($0, "## " ver " ") == 1 { in_sec = 1; next }
+            in_sec && /^## / { exit }
+            in_sec { print }
+          ' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "no CHANGELOG.md section for $VERSION"; exit 1; }
+          cat notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest=true \
+              --title "ytm-rs for Android $VERSION" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "ytm-rs for Android $VERSION" --notes-file notes.md --draft
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest=true
+          fi

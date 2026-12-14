@@ -49,6 +49,8 @@ This fork keeps that desktop app as-is and adds a **separate Android build** nex
 
 The Android app is versioned separately from the desktop app (see `versionName` in [`android/app/build.gradle.kts`](android/app/build.gradle.kts)), and it is built separately: the Rust core must be compiled for Android ABIs first, then the APK is assembled with Gradle. See [Building the Android app](#building-the-android-app).
 
+The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream desktop [v0.4.2](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2); see [CHANGELOG.md](CHANGELOG.md) for its notes. Android tags use the `android-v` prefix so they don't trigger upstream's desktop release workflow, which is disabled on this fork (it stays upstream-only; see `.github/workflows/release.yml`).
+
 ## Android features
 
 **One APK, three screens**
@@ -77,7 +79,7 @@ The Android app is versioned separately from the desktop app (see `versionName` 
 
 ## What's not on Android yet
 
-Some upstream desktop features are not part of the Android build: downloads for offline listening, Listen together jams, Last.fm / ListenBrainz scrobbling and Discord Rich Presence, AirPlay/Chromecast output, the equalizer, and Spotify transfer. The Android build follows the desktop app's direction, but feature parity is not complete - check the upstream repo for the desktop list.
+Some upstream desktop features are not part of the Android build: Listen together jams, Last.fm / ListenBrainz scrobbling and Discord Rich Presence, AirPlay/Chromecast output, the equalizer, and Spotify transfer. (Offline downloads are included since the `TV parity and offline downloads` pass.) The Android build follows the desktop app's direction, but feature parity is not complete - check the upstream repo for the desktop list.
 
 ## Repository layout
 

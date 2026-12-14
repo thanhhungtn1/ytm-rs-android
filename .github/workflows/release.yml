@@ -43,7 +43,15 @@ env:
 jobs:
   # The version to build, and for a nightly its build number, or whether there's
   # nothing new to build one from.
+  #
+  # Fork note: this workflow is upstream-only. This fork (ytm-rs-android)
+  # does not publish desktop builds or nightlies; its releases are the
+  # Android ones in android-release.yml, tagged android-v<versionName>,
+  # which do not match this workflow's v* tags. Skipping prepare skips
+  # every job below, which all need it. Remove the guard to publish
+  # desktop builds from the fork again.
   prepare:
+    if: github.repository == 'grapedjuice/ytm-rs'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}

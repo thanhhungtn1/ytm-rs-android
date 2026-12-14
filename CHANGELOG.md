@@ -1,0 +1,130 @@
+# Changelog
+
+Android releases of this fork. The desktop app's releases belong to
+[upstream grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs/releases/latest)
+and are not published here.
+
+The Android app is versioned separately from the desktop app, in
+[`android/app/build.gradle.kts`](android/app/build.gradle.kts), and tagged
+`android-v<versionName>` (for example `android-v0.1.0`). That prefix keeps
+Android tags out of the desktop workflow's `v*` tags. This first Android
+release tracks upstream v0.4.2, the latest upstream release.
+
+## 0.1.0 (2026-12-14, tag android-v0.1.0)
+
+The first release of ytm-rs for Android: a native YouTube Music client for
+phones, Android TV, and Android Auto / car head units, built on the shared
+Rust core (`crates/ytm-core`, exposed to Kotlin through UniFFI) extracted
+from upstream ytm-rs.
+
+This release tracks [upstream ytm-rs v0.4.2](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2),
+the latest upstream release. It also merges upstream `main` through
+2026-12-13, so a few fixes that landed upstream after v0.4.2 are included
+too (for example, songs YouTube Music greys out are left out of playlist
+lists and queues, and play/subscriber/listener counts are shortened as the
+language writes them). For desktop builds (Windows, macOS, Linux), use the
+upstream release linked above; this fork does not publish desktop builds.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.1.0.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.1.0.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+> [!WARNING]
+> This APK is signed with the debug key, because that is the current
+> release signing configuration (`signingConfig = signingConfigs.getByName("debug")`
+> in `android/app/build.gradle.kts`). Sideloading works fine, but it is not
+> a Play Store build. If the signing key changes in a later release, you
+> will need to uninstall first.
+
+Already have ytm-rs? There is no Android auto-update yet; download the new
+APK over the old one.
+
+### New on Android in this release
+
+- **Phone:** Home with mood chips and shelves, Explore (ranked new
+  releases, charts, mood groups, shelf straplines), search with suggestions
+  and YouTube Music's own top result (plus search scopes), your library
+  (playlists, saved albums, followed artists, history, podcasts, uploads,
+  and downloads), album/playlist and artist pages (About, credits, readable
+  counts), related and comments panels, like/dislike ratings synced to your
+  account, explicit-song marking, queue editing, song radio and shuffle,
+  and a Now playing screen with queue access.
+- **Android TV:** a 10-foot Leanback layout with full D-pad/remote
+  navigation, a Home hero, panel tabs (related, comments, and the full
+  track-action set), artist subscribe/pin/more-releases, collection save
+  and owned-playlist actions, the full settings surface, cheaper
+  animations and backdrops tuned for TV hardware, and the remote's Search
+  key (and system search) opening voice search.
+- **Car box / head unit:** a wide-screen layout for displays of 600dp and
+  wider, with an optional high-contrast mode.
+- **Android Auto / Android Automotive OS:** the playback service also
+  publishes a media library (Home, Explore, Library, playlists, albums,
+  artists, history, moods) so the car renders its own browse UI, and voice
+  actions like "play \<song\>" work in the car.
+- **Listening:** background playback through a Media3/ExoPlayer foreground
+  service with media-session notifications — music keeps playing with the
+  screen off or the app swiped away. Songs play as their album recordings;
+  where a song has an official music video, the video version can be opened
+  (fullscreen on phone, picture-in-picture from the video HUD) and switched
+  back. Offline downloads land on a Media3 DownloadManager over the shared
+  stream cache (a fresh signed URL per open, offline playback from cache,
+  and mobile-data gating). Playlists can be imported from a file and
+  exported as CSV or JSON, whole and in order.
+- **Lyrics:** karaoke-style synced lyrics with word-by-word timing,
+  romanization and translation where the source provides them, over an
+  animated artwork backdrop that follows the accent color of the artwork.
+  Manual multi-provider lyrics search, local `.lrc`/plain-text import, a
+  separate lyrics font, and the screen stays awake while you read them,
+  even paused.
+- **Voice search** on phone, TV, and car, with an automatic (device) or
+  hand-picked spoken language.
+- **Recognize song:** records a short clip from the microphone and
+  identifies it (Shazam fingerprinting in the Rust core), then matches it
+  to a YouTube Music track you can play, queue, or search.
+- **Song info locale:** pick the language and country YouTube is asked for
+  (or leave it automatic from your device), so titles, shelves, and charts
+  come in your language where YouTube has them.
+- **Sign-in:** Google sign-in in a WebView on phone (the session cookie is
+  stored encrypted on device and restored on launch), and QR-code sign-in
+  on Android TV (a phone on the same Wi-Fi submits the cookie over the LAN,
+  so nothing has to be typed with a remote). Browsing, search, and playback
+  work signed out; signing in unlocks your feed, library, likes, and
+  history.
+
+### From upstream v0.4.2, in the shared core
+
+- **Lyrics:** Better Lyrics comes through ytm-rs's own lyrics cache, kept
+  on disk, so a replay or a restart doesn't fetch them again.
+- **Playback core:** stream resolution, SponsorBlock, canvas, translation,
+  play reporting, ratings, and the library suite (subscribe, save to
+  library, server queue, the full playlist edit suite, deep-link resolve,
+  song credits, comments, search paging/scopes) are ported from the desktop
+  app into the shared core the Android app consumes.
+- **Counts and credits:** plays, subscribers, and listeners are shortened
+  as the language being viewed writes them; album credits resolve artist
+  profiles unambiguously, and artist release cards show the year.
+
+### Not on Android yet
+
+Downloads aside (now included above), some upstream desktop features are
+not part of this Android build: Listen together jams, Last.fm/ListenBrainz
+scrobbling and Discord Rich Presence, AirPlay/Chromecast output, the
+equalizer, and Spotify transfer. The Android build follows the desktop
+app's direction, but feature parity is not complete — check the upstream
+repo for the desktop list.
+
+The first song after launch can take a few seconds while the app prepares
+YouTube's player; after that, songs start quickly. This is true upstream
+as well.
+
+Thanks to [grapedjuice](https://github.com/grapedjuice) and the upstream
+ytm-rs contributors for the desktop app and the shared core this Android
+build is built on — see the [upstream v0.4.2 release](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2)
+for their full thanks list — and to everyone who reported Android issues
+and tested builds on phones, TVs, and car screens.
