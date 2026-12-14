@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,11 +27,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +51,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -58,11 +63,15 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,9 +102,13 @@ import com.ytmrs.android.ui.AppRoute
 import com.ytmrs.android.ui.DeviceDisplayProfile
 import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.UiState
+import com.ytmrs.android.ui.components.CanvasCover
+import com.ytmrs.android.ui.components.CommentsTab
 import com.ytmrs.android.ui.components.KaraokeLyricsView
 import com.ytmrs.android.ui.components.KeepScreenOnEffect
 import com.ytmrs.android.ui.components.ScopedKaraokeLyricsView
+import com.ytmrs.android.ui.components.SleepTimerDialog
+import com.ytmrs.android.ui.components.SpeedEffectsDialog
 import com.ytmrs.android.ui.components.UpNextJumpToCurrentButton
 import com.ytmrs.android.ui.components.YtmAppBrandRow
 import com.ytmrs.android.ui.components.YtmAppLogo
@@ -110,6 +123,7 @@ import com.ytmrs.android.ui.components.formatDurationMs
 import com.ytmrs.android.ui.components.formatVideoQualityLabel
 import com.ytmrs.android.ui.components.rememberUpNextListController
 import com.ytmrs.android.ui.screens.SharedRouteContent
+import com.ytmrs.android.ui.screens.ShelfSection
 import com.ytmrs.android.ui.theme.YtmTokens
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -120,7 +134,7 @@ import kotlin.math.roundToInt
  * - Left glass sidebar (auto-collapses to 72dp rail on ultra-wide short displays like 1280x480)
  * - Top pill search bar + navigation
  * - Floating glass bottom player bar with driving-safe >=52dp hit targets
- * - Side-by-side Now Playing overlay (Cover + controls left, Karaoke Lyrics / Queue right)
+ * - Side-by-side Now Playing overlay (Cover + controls left, Karaoke Lyrics / Queue / Related right)
  */
 @Composable
 fun CarBoxApp(
@@ -580,17 +594,25 @@ private fun CarNowPlayingOverlay(
     onClose: () -> Unit,
 ) {
     val track = playback.currentTrack ?: return
-    var rightTab by remember { mutableIntStateOf(0) } // 0 = Lyrics, 1 = Up Next
+    var rightTab by remember { mutableIntStateOf(0) } // index into panelTabs
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val sheetOffset = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
     var sideMenuOpen by remember { mutableStateOf(false) }
 
     val carUiState by vm.ui.collectAsStateWithLifecycle()
+    val panelTabs = listOf("Lyrics", "Up Next", "Related") +
+        if (carUiState.showComments) listOf("Comments") else emptyList()
+    LaunchedEffect(track.id, rightTab) {
+        if (panelTabs.getOrNull(rightTab) == "Related") vm.loadRelated(track.id)
+    }
     // Keep awake for video, while playing, and while the Lyrics tab is showing.
     KeepScreenOnEffect(
-        enabled = carUiState.keepScreenOn && (playback.isShowingVideo || playback.isPlaying || rightTab == 0),
+        enabled = carUiState.keepScreenOn &&
+            (playback.isShowingVideo || playback.isPlaying || panelTabs.getOrNull(rightTab) == "Lyrics"),
     )
 
     Box(
@@ -642,6 +664,9 @@ private fun CarNowPlayingOverlay(
                     maxLines = 1,
                 )
                 Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = { vm.openTrackMenu(track) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "Track options", tint = YtmTokens.Text)
+                }
                 IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close Now Playing", tint = YtmTokens.Text)
                 }
@@ -700,6 +725,15 @@ private fun CarNowPlayingOverlay(
                                     .clip(YtmTokens.CoverShape)
                                     .background(YtmTokens.GlassPanel),
                             )
+                            val canvasUrl = playback.canvasClipUrl
+                            if (canvasUrl != null) {
+                                CanvasCover(
+                                    clipUrl = canvasUrl,
+                                    modifier = Modifier
+                                        .size(coverSide)
+                                        .clip(YtmTokens.CoverShape),
+                                )
+                            }
                         }
                     }
                 }
@@ -716,9 +750,44 @@ private fun CarNowPlayingOverlay(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (carUiState.showDislikeButton) {
+                        IconButton(
+                            onClick = { vm.player.onDislikeClicked() },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                if (playback.rating == uniffi.ytm_android_ffi.FfiSongRating.DISLIKE) {
+                                    Icons.Rounded.ThumbDown
+                                } else {
+                                    Icons.Rounded.ThumbDownOffAlt
+                                },
+                                contentDescription = "Dislike",
+                                tint = if (playback.rating == uniffi.ytm_android_ffi.FfiSongRating.DISLIKE) {
+                                    accent
+                                } else {
+                                    YtmTokens.TextDim
+                                },
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { vm.player.toggleCurrentLike()?.let { vm.showToast(it) } },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = "Like",
+                            tint = if (track.liked) accent else YtmTokens.TextDim,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
             }
 
-            // Right column: Karaoke Lyrics / Up Next toggle
+            // Right column: Karaoke Lyrics / Up Next / Related (+ Comments) toggle
             Column(
                 modifier = Modifier
                     .weight(0.56f)
@@ -729,8 +798,12 @@ private fun CarNowPlayingOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Lyrics", "Up Next").forEachIndexed { idx, label ->
+                    // Scrollable: three (four with Comments) pills overflow a narrow right column.
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        panelTabs.forEachIndexed { idx, label ->
                             val sel = rightTab == idx
                             Box(
                                 modifier = Modifier
@@ -752,7 +825,54 @@ private fun CarNowPlayingOverlay(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
-                if (rightTab == 0) {
+                val selectedTab = panelTabs.getOrNull(rightTab)
+                if (selectedTab == "Related") {
+                    if (carUiState.relatedLoading && carUiState.relatedShelves.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(color = accent)
+                        }
+                    } else if (carUiState.relatedShelves.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Nothing related found",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = YtmTokens.TextDim,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                        ) {
+                            items(carUiState.relatedShelves) { shelf ->
+                                ShelfSection(
+                                    shelf = shelf,
+                                    playback = playback,
+                                    accent = accent,
+                                    cardWidth = if (isUltraWideShort) 144.dp else 168.dp,
+                                    onCardClick = { card -> vm.openCard(card, openNowPlaying = true) },
+                                    onPlayTrack = { tracks, idx -> vm.playTracksAndOpenNowPlaying(tracks, idx) },
+                                    onMoreTrack = vm::openTrackMenu,
+                                )
+                            }
+                        }
+                    }
+                } else if (selectedTab == "Comments") {
+                    CommentsTab(
+                        vm = vm,
+                        ui = carUiState,
+                        playback = playback,
+                        accent = accent,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else if (selectedTab == "Lyrics" || selectedTab == null) {
                     ScopedKaraokeLyricsView(
                         vm = vm,
                         playback = playback,
@@ -771,6 +891,44 @@ private fun CarNowPlayingOverlay(
                         queueSize = playback.queue.size,
                         visible = true,
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(YtmTokens.GlassBar)
+                                .clickable { showSleepDialog = true }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    playback.sleepAtSongEnd -> "Sleep: end of song"
+                                    playback.sleepTimerEndsAtMs > 0L -> {
+                                        val mins = ((playback.sleepTimerEndsAtMs - System.currentTimeMillis() + 59_999) / 60_000).toInt()
+                                        "Sleep: ${mins}m"
+                                    }
+                                    else -> "Sleep timer"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = YtmTokens.Text,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(YtmTokens.GlassBar)
+                                .clickable { showSpeedDialog = true }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Speed: ${carUiState.speedPercent / 100.0}×",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = YtmTokens.Text,
+                            )
+                        }
+                    }
                     Box(modifier = Modifier.weight(1f)) {
                         LazyColumn(
                             state = upNext.listState,
@@ -891,6 +1049,22 @@ private fun CarNowPlayingOverlay(
             accent = accent,
             onSelect = vm.player::setVideoQuality,
             onDismiss = { showQualityDialog = false },
+        )
+    }
+    if (showSleepDialog) {
+        SleepTimerDialog(
+            vm = vm,
+            playback = playback,
+            accent = accent,
+            onDismiss = { showSleepDialog = false },
+        )
+    }
+    if (showSpeedDialog) {
+        SpeedEffectsDialog(
+            vm = vm,
+            ui = carUiState,
+            accent = accent,
+            onDismiss = { showSpeedDialog = false },
         )
     }
 }
