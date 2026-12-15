@@ -1216,7 +1216,7 @@ class PlayerController private constructor(
                 tickTrackExtras(posMs)
             }
         }
-        if (repository.sessionStore.getAnimatedCovers()) {
+        if (repository.sessionStore.getAnimatedCovers() && repository.sessionStore.getNowPlayingCover() != "record") {
             scope.launch {
                 repository.fetchCanvasClip(track).onSuccess { clip ->
                     if (generation == playGeneration && clip != null) {

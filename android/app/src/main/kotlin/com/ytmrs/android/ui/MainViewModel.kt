@@ -126,6 +126,8 @@ data class UiState(
     val showMusicVideos: Boolean = true,
     val ambientLight: Boolean = true,
     val animatedCovers: Boolean = false,
+    val nowPlayingCover: String = "record",
+    val spinningSpeedSecs: Int = 60,
     val hideVideosInSearch: Boolean = false,
     val showDislikeButton: Boolean = true,
     val ratingIconsInLists: Boolean = false,
@@ -238,6 +240,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showMusicVideos = repository.sessionStore.getShowMusicVideos(),
             ambientLight = repository.sessionStore.getAmbientLight(),
             animatedCovers = repository.sessionStore.getAnimatedCovers(),
+            nowPlayingCover = repository.sessionStore.getNowPlayingCover(),
+            spinningSpeedSecs = repository.sessionStore.getSpinningSpeedSecs(),
             hideVideosInSearch = repository.sessionStore.getHideVideosInSearch(),
             showDislikeButton = repository.sessionStore.getShowDislikeButton(),
             ratingIconsInLists = repository.sessionStore.getRatingIconsInLists(),
@@ -701,6 +705,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.sessionStore.setAnimatedCovers(on)
         _ui.update { it.copy(animatedCovers = on) }
         if (!on) player.clearCanvasClip()
+    }
+
+    fun setNowPlayingCover(key: String) {
+        val value = if (key == "record") "record" else "rounded"
+        repository.sessionStore.setNowPlayingCover(value)
+        _ui.update { it.copy(nowPlayingCover = value) }
+        // A spinning disc and an animated canvas clip can't both own the cover.
+        if (value == "record") player.clearCanvasClip()
+    }
+
+    fun setSpinningSpeedSecs(secs: Int) {
+        repository.sessionStore.setSpinningSpeedSecs(secs)
+        _ui.update { it.copy(spinningSpeedSecs = repository.sessionStore.getSpinningSpeedSecs()) }
     }
 
     fun setHideVideosInSearch(on: Boolean) {

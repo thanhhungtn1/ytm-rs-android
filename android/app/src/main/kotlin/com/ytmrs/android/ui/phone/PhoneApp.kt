@@ -101,6 +101,7 @@ import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.UiState
 import com.ytmrs.android.ui.components.KaraokeLyricsView
 import com.ytmrs.android.ui.components.KeepScreenOnEffect
+import com.ytmrs.android.ui.components.NowPlayingCover
 import com.ytmrs.android.ui.components.YtmAppBrandRow
 import com.ytmrs.android.ui.components.YtmSeekTimelineStrip
 import com.ytmrs.android.ui.components.YtmSideMenuContent
@@ -663,16 +664,17 @@ private fun PhoneNowPlayingSheet(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         val coverSide = minOf(maxWidth * 0.90f, maxHeight)
-                                        AsyncImage(
-                                            model = track.thumbUrl,
+                                        val recordCover = uiState.nowPlayingCover == "record"
+                                        NowPlayingCover(
+                                            url = track.thumbUrl,
                                             contentDescription = track.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(coverSide)
-                                                .clip(YtmTokens.CoverShape)
-                                                .background(YtmTokens.GlassPanel),
+                                            spinning = recordCover,
+                                            isPlaying = playback.isPlaying,
+                                            reduceMotion = uiState.reduceMotion,
+                                            spinSecs = uiState.spinningSpeedSecs,
+                                            modifier = Modifier.size(coverSide),
                                         )
-                                        val canvasUrl = playback.canvasClipUrl
+                                        val canvasUrl = if (recordCover) null else playback.canvasClipUrl
                                         if (canvasUrl != null) {
                                             com.ytmrs.android.ui.components.CanvasCover(
                                                 clipUrl = canvasUrl,

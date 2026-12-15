@@ -106,6 +106,7 @@ import com.ytmrs.android.ui.components.CanvasCover
 import com.ytmrs.android.ui.components.CommentsTab
 import com.ytmrs.android.ui.components.KaraokeLyricsView
 import com.ytmrs.android.ui.components.KeepScreenOnEffect
+import com.ytmrs.android.ui.components.NowPlayingCover
 import com.ytmrs.android.ui.components.ScopedKaraokeLyricsView
 import com.ytmrs.android.ui.components.SleepTimerDialog
 import com.ytmrs.android.ui.components.SpeedEffectsDialog
@@ -716,16 +717,17 @@ private fun CarNowPlayingOverlay(
                             contentAlignment = Alignment.Center,
                         ) {
                             val coverSide = minOf(maxWidth, maxHeight, artSize)
-                            AsyncImage(
-                                model = track.thumbUrl,
+                            val recordCover = carUiState.nowPlayingCover == "record"
+                            NowPlayingCover(
+                                url = track.thumbUrl,
                                 contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(coverSide)
-                                    .clip(YtmTokens.CoverShape)
-                                    .background(YtmTokens.GlassPanel),
+                                spinning = recordCover,
+                                isPlaying = playback.isPlaying,
+                                reduceMotion = carUiState.reduceMotion,
+                                spinSecs = carUiState.spinningSpeedSecs,
+                                modifier = Modifier.size(coverSide),
                             )
-                            val canvasUrl = playback.canvasClipUrl
+                            val canvasUrl = if (recordCover) null else playback.canvasClipUrl
                             if (canvasUrl != null) {
                                 CanvasCover(
                                     clipUrl = canvasUrl,

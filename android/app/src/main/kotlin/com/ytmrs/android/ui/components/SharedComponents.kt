@@ -139,12 +139,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -153,6 +155,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -163,6 +166,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -181,6 +185,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.ytmrs.android.R
 import com.ytmrs.android.media.MediaSourceMode
 import com.ytmrs.android.media.PlaybackState
@@ -1523,6 +1528,79 @@ fun SpeedEffectsDialog(
                 TextButton(onClick = onDismiss) { Text("Close", color = YtmTokens.TextDim) }
             }
         }
+    }
+}
+
+/**
+ * Now Playing artwork: the usual rounded cover, or as a spinning record (desktop
+ * "Spinning Record" preset) — the cover clipped to a disc, darkened to 60% brightness,
+ * turning once per [spinSecs] (the desktop default is 60). The angle advances only
+ * while playing and freezes under
+ * Reduce motion, mirroring `KawarpBackdrop`'s frame loop; it is read in the draw
+ * phase so rotating the layer doesn't recompose the image. It is not keyed by the
+ * track, so a new song's disc starts where the last one's stopped, as on desktop.
+ */
+@Composable
+fun NowPlayingCover(
+    url: String?,
+    contentDescription: String?,
+    spinning: Boolean,
+    isPlaying: Boolean,
+    reduceMotion: Boolean,
+    spinSecs: Int = 60,
+    modifier: Modifier = Modifier,
+) {
+    if (!spinning) {
+        AsyncImage(
+            model = url,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .clip(YtmTokens.CoverShape)
+                .background(YtmTokens.GlassPanel),
+        )
+        return
+    }
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying, reduceMotion, spinSecs) {
+        if (!isPlaying || reduceMotion) return@LaunchedEffect
+        val secs = spinSecs.coerceAtLeast(4).toFloat()
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                if (lastNs != 0L) {
+                    val dt = ((ns - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    angle = (angle + dt * 360f / secs) % 360f
+                }
+                lastNs = ns
+            }
+        }
+    }
+    val context = LocalContext.current
+    BoxWithConstraints(
+        modifier = modifier
+            .shadow(24.dp, CircleShape, clip = false)
+            .clip(CircleShape)
+            .background(YtmTokens.GlassPanel),
+    ) {
+        val px = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceAtLeast(1)
+        val request = remember(url, px) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(px)
+                .crossfade(false)
+                .build()
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { rotationZ = angle },
+        )
+        // Desktop tints the disc texture to its 0.6 brightness; a black wash is the same read.
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)))
     }
 }
 

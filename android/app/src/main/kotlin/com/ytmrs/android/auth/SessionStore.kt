@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.ytmrs.android.ui.theme.normalizeSpinningSpeedSecs
 import org.json.JSONArray
 
 /**
@@ -76,6 +77,14 @@ class SessionStore(context: Context) {
     fun setAmbientLight(v: Boolean) = prefs.edit().putBoolean(KEY_AMBIENT_LIGHT, v).apply()
     fun getAnimatedCovers(): Boolean = prefs.getBoolean(KEY_ANIMATED_COVERS, false)
     fun setAnimatedCovers(v: Boolean) = prefs.edit().putBoolean(KEY_ANIMATED_COVERS, v).apply()
+    fun getNowPlayingCover(): String =
+        if (prefs.getString(KEY_NOW_PLAYING_COVER, "record") == "rounded") "rounded" else "record"
+    fun setNowPlayingCover(v: String) =
+        prefs.edit().putString(KEY_NOW_PLAYING_COVER, if (v == "record") "record" else "rounded").apply()
+    fun getSpinningSpeedSecs(): Int =
+        normalizeSpinningSpeedSecs(prefs.getInt(KEY_SPINNING_SPEED_SECS, 60))
+    fun setSpinningSpeedSecs(v: Int) =
+        prefs.edit().putInt(KEY_SPINNING_SPEED_SECS, normalizeSpinningSpeedSecs(v)).apply()
     fun getHideVideosInSearch(): Boolean = prefs.getBoolean(KEY_HIDE_VIDEOS_SEARCH, false)
     fun setHideVideosInSearch(v: Boolean) = prefs.edit().putBoolean(KEY_HIDE_VIDEOS_SEARCH, v).apply()
 
@@ -300,6 +309,8 @@ class SessionStore(context: Context) {
         const val KEY_SHOW_MUSIC_VIDEOS = "show_music_videos"
         const val KEY_AMBIENT_LIGHT = "ambient_light"
         const val KEY_ANIMATED_COVERS = "animated_covers"
+        const val KEY_NOW_PLAYING_COVER = "now_playing_cover"
+        const val KEY_SPINNING_SPEED_SECS = "spinning_speed_secs"
         const val KEY_HIDE_VIDEOS_SEARCH = "hide_videos_in_search"
         const val KEY_SHOW_DISLIKE_BUTTON = "ratings_player_button"
         const val KEY_RATING_ICONS = "ratings_list_icons"

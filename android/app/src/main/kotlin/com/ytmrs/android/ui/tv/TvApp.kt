@@ -180,6 +180,7 @@ import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.UiState
 import com.ytmrs.android.ui.mergeSearchSuggestions
 import com.ytmrs.android.ui.components.LocalSearchBarBounds
+import com.ytmrs.android.ui.components.NowPlayingCover
 import com.ytmrs.android.ui.components.ScopedKaraokeLyricsView
 import com.ytmrs.android.ui.components.YtmVideoSurface
 import com.ytmrs.android.ui.components.formatDurationMs
@@ -191,6 +192,7 @@ import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.ui.components.NewPlaylistDialog
 import com.ytmrs.android.ui.components.WikiCreditText
 import com.ytmrs.android.ui.theme.LyricsFontChoices
+import com.ytmrs.android.ui.theme.SpinningSpeedChoices
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.ui.theme.YtmTvTypography
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
@@ -3044,7 +3046,39 @@ private fun TvSettingsBody(
         }
 
         Spacer(Modifier.height(8.dp))
-        Text("Playback & Visuals", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        Text("Appearance", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvPickerRow(
+            title = "Accent color",
+            options = listOf("cover" to "Cover art") + com.ytmrs.android.ui.theme.ACCENT_CHOICES.map { it.first to (com.ytmrs.android.ui.theme.ACCENT_LABELS[it.first] ?: it.first) },
+            selectedKey = ui.accentOverride,
+            accent = accent,
+            onSelect = vm::setAccentOverride,
+        )
+        TvPickerRow(
+            title = "App font",
+            options = LyricsFontChoices,
+            selectedKey = ui.appFont,
+            accent = accent,
+            onSelect = vm::setAppFont,
+        )
+        TvPickerRow(
+            title = "Now playing cover",
+            options = com.ytmrs.android.ui.theme.NowPlayingCoverChoices,
+            selectedKey = ui.nowPlayingCover,
+            accent = accent,
+            onSelect = vm::setNowPlayingCover,
+        )
+        if (ui.nowPlayingCover == "record") {
+            TvPickerRow(
+                title = "Spinning speed",
+                options = SpinningSpeedChoices.map { it.first.toString() to it.second },
+                selectedKey = ui.spinningSpeedSecs.toString(),
+                accent = accent,
+                onSelect = { vm.setSpinningSpeedSecs(it.toIntOrNull() ?: 60) },
+            )
+        }
+        TvTogglePill("Ambient light", ui.ambientLight, accent, "settings:ambient") { vm.setAmbientLight(!ui.ambientLight) }
+        TvTogglePill("Animated covers", ui.animatedCovers, accent, "settings:animated-covers") { vm.setAnimatedCovers(!ui.animatedCovers) }
         TvActionPill(
             label = if (ui.reduceMotion) "Reduce motion: ON" else "Reduce motion: OFF",
             icon = null,
@@ -3052,51 +3086,6 @@ private fun TvSettingsBody(
             selected = ui.reduceMotion,
         ) {
             vm.setReduceMotion(!ui.reduceMotion)
-        }
-
-        Text("Video quality", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val presets = listOf(
-                0 to "Auto (1080p)",
-                2160 to "2160p (4K)",
-                1440 to "1440p",
-                1080 to "1080p",
-                720 to "720p",
-                480 to "480p",
-                360 to "360p",
-            )
-            items(
-                items = presets,
-                key = { "quality-${it.first}" },
-                contentType = { "pill" },
-            ) { (h, label) ->
-                TvActionPill(
-                    label = label,
-                    icon = null,
-                    accent = accent,
-                    selected = playback.preferredVideoQuality == h,
-                ) {
-                    vm.setVideoQuality(h)
-                }
-            }
-        }
-
-        Text("Lyrics font", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(
-                items = LyricsFontChoices,
-                key = { "lyrics-font-${it.first}" },
-                contentType = { "pill" },
-            ) { (key, label) ->
-                TvActionPill(
-                    label = label,
-                    icon = null,
-                    accent = accent,
-                    selected = ui.lyricsFont == key,
-                ) {
-                    vm.setLyricsFont(key)
-                }
-            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -3157,16 +3146,57 @@ private fun TvSettingsBody(
         )
 
         Spacer(Modifier.height(8.dp))
-        Text("Music videos", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        Text("Video", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
         TvTogglePill("Play songs, not music videos", ui.songsNotVideos, accent, "settings:songs-not-videos") { vm.setSongsNotVideos(!ui.songsNotVideos) }
         TvTogglePill("Show music videos", ui.showMusicVideos, accent, "settings:show-music-videos") { vm.setShowMusicVideos(!ui.showMusicVideos) }
-        TvTogglePill("Ambient light", ui.ambientLight, accent, "settings:ambient") { vm.setAmbientLight(!ui.ambientLight) }
-        TvTogglePill("Animated covers", ui.animatedCovers, accent, "settings:animated-covers") { vm.setAnimatedCovers(!ui.animatedCovers) }
+        Text("Video quality", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val presets = listOf(
+                0 to "Auto (1080p)",
+                2160 to "2160p (4K)",
+                1440 to "1440p",
+                1080 to "1080p",
+                720 to "720p",
+                480 to "480p",
+                360 to "360p",
+            )
+            items(
+                items = presets,
+                key = { "quality-${it.first}" },
+                contentType = { "pill" },
+            ) { (h, label) ->
+                TvActionPill(
+                    label = label,
+                    icon = null,
+                    accent = accent,
+                    selected = playback.preferredVideoQuality == h,
+                ) {
+                    vm.setVideoQuality(h)
+                }
+            }
+        }
         TvTogglePill("Hide videos in search", ui.hideVideosInSearch, accent, "settings:hide-videos") { vm.setHideVideosInSearch(!ui.hideVideosInSearch) }
         TvTogglePill("Skip non-music parts", ui.skipNonMusic, accent, "settings:skip-non-music") { vm.setSkipNonMusic(!ui.skipNonMusic) }
 
         Spacer(Modifier.height(8.dp))
         Text("Lyrics", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        Text("Lyrics font", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(
+                items = LyricsFontChoices,
+                key = { "lyrics-font-${it.first}" },
+                contentType = { "pill" },
+            ) { (key, label) ->
+                TvActionPill(
+                    label = label,
+                    icon = null,
+                    accent = accent,
+                    selected = ui.lyricsFont == key,
+                ) {
+                    vm.setLyricsFont(key)
+                }
+            }
+        }
         TvTogglePill("Romanization", ui.lyricsRomanization, accent, "settings:romanization") { vm.setLyricsRomanization(!ui.lyricsRomanization) }
         TvTogglePill("Translation", ui.lyricsTranslation, accent, "settings:translation") { vm.setLyricsTranslation(!ui.lyricsTranslation) }
         TvPickerRow(
@@ -3304,23 +3334,6 @@ private fun TvSettingsBody(
                 }
             }
         }
-
-        Spacer(Modifier.height(8.dp))
-        Text("Appearance", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
-        TvPickerRow(
-            title = "Accent color",
-            options = listOf("cover" to "Cover art") + com.ytmrs.android.ui.theme.ACCENT_CHOICES.map { it.first to (com.ytmrs.android.ui.theme.ACCENT_LABELS[it.first] ?: it.first) },
-            selectedKey = ui.accentOverride,
-            accent = accent,
-            onSelect = vm::setAccentOverride,
-        )
-        TvPickerRow(
-            title = "App font",
-            options = LyricsFontChoices,
-            selectedKey = ui.appFont,
-            accent = accent,
-            onSelect = vm::setAppFont,
-        )
 
         if (ui.account.signedIn) {
             Spacer(Modifier.height(8.dp))
@@ -4050,13 +4063,17 @@ private fun TvNowPlayingScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             val coverSide = minOf(maxWidth, maxHeight, 270.dp)
-                            TvThumb(
+                            val recordCover = uiState.nowPlayingCover == "record"
+                            NowPlayingCover(
                                 url = track.thumbUrl,
                                 contentDescription = track.title,
-                                size = coverSide,
-                                shape = YtmTokens.CoverShape,
+                                spinning = recordCover,
+                                isPlaying = playback.isPlaying,
+                                reduceMotion = uiState.reduceMotion,
+                                spinSecs = uiState.spinningSpeedSecs,
+                                modifier = Modifier.size(coverSide),
                             )
-                            val canvasUrl = playback.canvasClipUrl
+                            val canvasUrl = if (recordCover) null else playback.canvasClipUrl
                             if (canvasUrl != null) {
                                 com.ytmrs.android.ui.components.CanvasCover(
                                     clipUrl = canvasUrl,

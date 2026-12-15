@@ -102,6 +102,7 @@ import com.ytmrs.android.ui.components.YtmTrackRow
 import com.ytmrs.android.ui.components.NewPlaylistDialog
 import com.ytmrs.android.ui.components.WikiCreditText
 import com.ytmrs.android.ui.theme.LyricsFontChoices
+import com.ytmrs.android.ui.theme.SpinningSpeedChoices
 import com.ytmrs.android.ui.theme.YtmTokens
 import androidx.compose.material3.CircularProgressIndicator
 import com.ytmrs.android.core.compactCount
@@ -2113,7 +2114,6 @@ private fun SettingsScreenBody(
                 val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText â€” $countryLabel" else autoText
                 SongInfoPickerRow(
                     title = stringResource(R.string.song_info_language_title),
-                    subtitle = stringResource(R.string.song_info_language_desc),
                     currentLabel = languageLabel,
                     options = listOf(null to autoLanguageLabel) +
                         ui.contentLanguageOptions.map { it.code to it.label },
@@ -2126,7 +2126,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(14.dp))
                 SongInfoPickerRow(
                     title = stringResource(R.string.song_info_country_title),
-                    subtitle = stringResource(R.string.song_info_country_desc),
                     currentLabel = countryLabel,
                     options = listOf(null to autoCountryLabel) +
                         ui.contentCountryOptions.map { it.code to it.label },
@@ -2141,45 +2140,69 @@ private fun SettingsScreenBody(
 
         item {
             SettingsCard {
-                Text(text = "Appearance & Performance", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Reduce background motion",
-                    subtitle = "Use static crossfade instead of animated Kawarp warp",
-                    checked = ui.reduceMotion,
-                    accent = accent,
-                    onCheckedChange = vm::setReduceMotion,
-                )
-                if (isCarBox) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SettingsToggleRow(
-                        title = "Car high-contrast glass",
-                        subtitle = "Raise panel opacity for daylight glare readability",
-                        checked = ui.highContrastCarMode,
-                        accent = accent,
-                        onCheckedChange = vm::setHighContrastCarMode,
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
+                Text(text = "Appearance", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
                 SongInfoPickerRow(
                     title = "Accent color",
-                    subtitle = "Cover art follows the playing song's colors",
                     currentLabel = com.ytmrs.android.ui.theme.ACCENT_LABELS[ui.accentOverride] ?: "Cover art",
                     options = listOf("cover" to "Cover art") + com.ytmrs.android.ui.theme.ACCENT_CHOICES.map { it.first to (com.ytmrs.android.ui.theme.ACCENT_LABELS[it.first] ?: it.first) },
                     selectedCode = ui.accentOverride,
                     accent = accent,
                     onSelect = { code -> vm.setAccentOverride(code ?: "cover") },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
                 SongInfoPickerRow(
                     title = "App font",
-                    subtitle = "For the whole app; lyrics keep their own setting below",
                     currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.appFont }?.second ?: "Inter",
                     options = LyricsFontChoices.map { it.first to it.second },
                     selectedCode = ui.appFont,
                     accent = accent,
                     onSelect = { code -> vm.setAppFont(code ?: "inter") },
                 )
+                SongInfoPickerRow(
+                    title = "Now playing cover",
+                    currentLabel = com.ytmrs.android.ui.theme.NowPlayingCoverChoices.firstOrNull { it.first == ui.nowPlayingCover }?.second ?: "Spinning record",
+                    options = com.ytmrs.android.ui.theme.NowPlayingCoverChoices,
+                    selectedCode = ui.nowPlayingCover,
+                    accent = accent,
+                    onSelect = { code -> vm.setNowPlayingCover(code ?: "record") },
+                )
+                if (ui.nowPlayingCover == "record") {
+                    SongInfoPickerRow(
+                        title = "Spinning speed",
+                        currentLabel = SpinningSpeedChoices.firstOrNull { it.first == ui.spinningSpeedSecs }?.second ?: "60s per turn",
+                        options = SpinningSpeedChoices.map { it.first.toString() to it.second },
+                        selectedCode = ui.spinningSpeedSecs.toString(),
+                        accent = accent,
+                        onSelect = { code -> vm.setSpinningSpeedSecs(code?.toIntOrNull() ?: 60) },
+                    )
+                }
+                SettingsToggleRow(
+                    title = "Ambient light",
+                    checked = ui.ambientLight,
+                    accent = accent,
+                    onCheckedChange = vm::setAmbientLight,
+                )
+                SettingsToggleRow(
+                    title = "Animated covers",
+                    subtitle = "Apple Music clips; sends song title and artist there",
+                    checked = ui.animatedCovers,
+                    accent = accent,
+                    onCheckedChange = vm::setAnimatedCovers,
+                )
+                SettingsToggleRow(
+                    title = "Reduce background motion",
+                    checked = ui.reduceMotion,
+                    accent = accent,
+                    onCheckedChange = vm::setReduceMotion,
+                )
+                if (isCarBox) {
+                    SettingsToggleRow(
+                        title = "Car high-contrast glass",
+                        checked = ui.highContrastCarMode,
+                        accent = accent,
+                        onCheckedChange = vm::setHighContrastCarMode,
+                    )
+                }
             }
         }
 
@@ -2189,7 +2212,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SongInfoPickerRow(
                     title = "Lyrics font",
-                    subtitle = "The typeface synced lyrics are sung in",
                     currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.lyricsFont }?.second ?: "Inter",
                     options = LyricsFontChoices.map { it.first to it.second },
                     selectedCode = ui.lyricsFont,
@@ -2199,14 +2221,12 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Romanization",
-                    subtitle = "Japanese, Korean, Chinese, Cyrillic in Latin letters",
                     checked = ui.lyricsRomanization,
                     accent = accent,
                     onCheckedChange = vm::setLyricsRomanization,
                 )
                 SettingsToggleRow(
                     title = "Translation",
-                    subtitle = "Translated by Unison, or Google when it can't",
                     checked = ui.lyricsTranslation,
                     accent = accent,
                     onCheckedChange = vm::setLyricsTranslation,
@@ -2214,7 +2234,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SongInfoPickerRow(
                     title = "Translate into",
-                    subtitle = "The language translated lyrics come in",
                     currentLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.lyricsTargetLanguage }?.label ?: ui.lyricsTargetLanguage,
                     options = ui.contentLanguageOptions.map { it.code to it.label },
                     selectedCode = ui.lyricsTargetLanguage,
@@ -2224,7 +2243,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "NetEase lyrics",
-                    subtitle = "Also asks NetEase Cloud Music (strong on Chinese songs)",
                     checked = ui.neteaseLyrics,
                     accent = accent,
                     onCheckedChange = vm::setNetEaseLyrics,
@@ -2232,14 +2250,12 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(10.dp))
                 SettingsStepperRow(
                     title = "Text size",
-                    subtitle = "Lyrics larger or smaller",
                     valueLabel = "${ui.lyricsTextSizePercent}%",
                     onMinus = { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent - 10) },
                     onPlus = { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent + 10) },
                 )
                 SongInfoPickerRow(
                     title = "Line weight",
-                    subtitle = "How bold the lyrics are",
                     currentLabel = when (ui.lyricsLineWeight) {
                         "light" -> "Light"; "regular" -> "Regular"; "medium" -> "Medium"
                         "semibold" -> "Semibold"; "bold" -> "Bold"; "extra-bold" -> "Extra bold"
@@ -2256,7 +2272,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsStepperRow(
                     title = "Translation size",
-                    subtitle = "Romanized and translated lines next to the lyrics",
                     valueLabel = "${ui.lyricsTranslationSizePercent}%",
                     onMinus = { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent - 10) },
                     onPlus = { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent + 10) },
@@ -2264,27 +2279,24 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text("Lyrics timing", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
                 Text(
-                    "Offsets in seconds; positive shows lyrics later.",
+                    "Positive shows lyrics later.",
                     style = MaterialTheme.typography.bodySmall,
                     color = YtmTokens.TextFaint,
                 )
                 SettingsStepperRow(
                     title = "Timing offset",
-                    subtitle = "All lyrics",
                     valueLabel = offsetLabel(ui.lyricsOffsetMs),
                     onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs - 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) },
                     onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs + 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) },
                 )
                 SettingsStepperRow(
                     title = "Word-synced trim",
-                    subtitle = "Extra shift for syllable and word lyrics",
                     valueLabel = offsetLabel(ui.lyricsWordTrimMs),
                     onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs - 100, ui.lyricsLineTrimMs) },
                     onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs + 100, ui.lyricsLineTrimMs) },
                 )
                 SettingsStepperRow(
                     title = "Line-synced trim",
-                    subtitle = "Extra shift for line-synced lyrics",
                     valueLabel = offsetLabel(ui.lyricsLineTrimMs),
                     onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs - 100) },
                     onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs + 100) },
@@ -2292,14 +2304,13 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text("Lyrics sources", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
                 Text(
-                    "Tried in this order; switch one off to skip it. The source name under the lyrics picks one for a single song.",
+                    "Tried in this order; off skips a source.",
                     style = MaterialTheme.typography.bodySmall,
                     color = YtmTokens.TextFaint,
                 )
                 for ((key, label) in LYRICS_PROVIDERS) {
                     SettingsToggleRow(
                         title = label,
-                        subtitle = "",
                         checked = key !in ui.lyricsDisabledProviders,
                         accent = accent,
                         onCheckedChange = { on -> vm.setLyricsProviderEnabled(key, on) },
@@ -2314,70 +2325,60 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Autoplay",
-                    subtitle = "Keep playing similar songs when the queue ends",
                     checked = ui.autoplay,
                     accent = accent,
                     onCheckedChange = vm::setAutoplay,
                 )
                 SettingsToggleRow(
                     title = "Smart shuffle",
-                    subtitle = "While shuffling, songs like the one playing are mixed in, one after every three",
                     checked = ui.smartShuffle,
                     accent = accent,
                     onCheckedChange = vm::setSmartShuffle,
                 )
                 SettingsToggleRow(
                     title = "Resume playback when the app opens",
-                    subtitle = "Play the last song on from where you left it",
                     checked = ui.resumeOnOpen,
                     accent = accent,
                     onCheckedChange = vm::setResumeOnOpen,
                 )
                 SettingsToggleRow(
                     title = "Pick up the queue from other devices",
-                    subtitle = "When nothing is playing here, bring in the queue you last played elsewhere, paused. Needs Premium",
                     checked = ui.pickUpQueue,
                     accent = accent,
                     onCheckedChange = vm::setPickUpQueue,
                 )
                 SettingsToggleRow(
                     title = "Fade when pausing",
-                    subtitle = "Turn the music down when you pause, and back up when you play again",
                     checked = ui.fadeWhenPausing,
                     accent = accent,
                     onCheckedChange = vm::setFadeWhenPausing,
                 )
                 SettingsToggleRow(
                     title = "Keep the screen on while music plays",
-                    subtitle = "",
                     checked = ui.keepScreenOn,
                     accent = accent,
                     onCheckedChange = vm::setKeepScreenOn,
                 )
                 SettingsToggleRow(
                     title = "Hide explicit songs",
-                    subtitle = "Leave songs marked E out of lists, search, the queue and autoplay",
                     checked = ui.hideExplicit,
                     accent = accent,
                     onCheckedChange = vm::setHideExplicit,
                 )
                 SettingsToggleRow(
                     title = "Show podcasts",
-                    subtitle = "Podcast shows and episodes: a Podcasts tab in your library and in search",
                     checked = ui.showPodcasts,
                     accent = accent,
                     onCheckedChange = vm::setShowPodcasts,
                 )
                 SettingsToggleRow(
                     title = "Show comments",
-                    subtitle = "A Comments tab in now playing, beside Up next and Lyrics",
                     checked = ui.showComments,
                     accent = accent,
                     onCheckedChange = vm::setShowComments,
                 )
                 SettingsToggleRow(
                     title = "Restricted Mode",
-                    subtitle = "YouTube also leaves out mature material beyond explicit songs",
                     checked = ui.restrictedMode,
                     accent = accent,
                     onCheckedChange = vm::setRestrictedMode,
@@ -2391,35 +2392,30 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Dislike button in the player",
-                    subtitle = "Show the thumbs-down beside the heart",
                     checked = ui.showDislikeButton,
                     accent = accent,
                     onCheckedChange = vm::setShowDislikeButton,
                 )
                 SettingsToggleRow(
                     title = "Rating icons in song lists",
-                    subtitle = "Show ratings beside the duration",
                     checked = ui.ratingIconsInLists,
                     accent = accent,
                     onCheckedChange = vm::setRatingIconsInLists,
                 )
                 SettingsToggleRow(
                     title = "Dim disliked songs",
-                    subtitle = "Show disliked songs in muted colors in song lists",
                     checked = ui.dimDisliked,
                     accent = accent,
                     onCheckedChange = vm::setDimDisliked,
                 )
                 SettingsToggleRow(
                     title = "Dislike skips to the next track",
-                    subtitle = "Advance after YouTube Music confirms the dislike",
                     checked = ui.skipDisliked,
                     accent = accent,
                     onCheckedChange = vm::setSkipDisliked,
                 )
                 SettingsToggleRow(
                     title = "Hold to remove like",
-                    subtitle = "When on, the heart needs a hold to remove a like instead of a tap",
                     checked = ui.holdToRemoveLike,
                     accent = accent,
                     onCheckedChange = vm::setHoldToRemoveLike,
@@ -2433,7 +2429,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SongInfoPickerRow(
                     title = "Volume normalization",
-                    subtitle = "Songs play as loud as they were made (off), all to the same level (normal), or the same, lower one (quiet)",
                     currentLabel = when (ui.normalization) {
                         "quiet" -> "Quiet"
                         "off" -> "Off"
@@ -2447,7 +2442,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Equalizer",
-                    subtitle = "Shape the sound from deep bass to treble; only what you hear changes",
                     checked = ui.eqEnabled,
                     accent = accent,
                     onCheckedChange = vm::setEqEnabled,
@@ -2456,7 +2450,6 @@ private fun SettingsScreenBody(
                     Spacer(modifier = Modifier.height(8.dp))
                     SongInfoPickerRow(
                         title = "EQ preset",
-                        subtitle = "Ready-made curves, mapped onto this device's bands",
                         currentLabel = com.ytmrs.android.media.SoundPresets.labelFor(ui.eqPreset),
                         options = com.ytmrs.android.media.SoundPresets.PRESETS.map { it.first to it.second },
                         selectedCode = ui.eqPreset,
@@ -2467,7 +2460,7 @@ private fun SettingsScreenBody(
                 }
                 Text("Speed and effects", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
                 Text(
-                    "Play songs faster or slower. Lyrics stay in time; back to normal each time the app starts.",
+                    "Lyrics stay in time.",
                     style = MaterialTheme.typography.bodySmall,
                     color = YtmTokens.TextFaint,
                 )
@@ -2490,21 +2483,18 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Keep the pitch",
-                    subtitle = "Off, the pitch changes with the speed, like a record",
                     checked = ui.keepPitch,
                     accent = accent,
                     onCheckedChange = vm::setKeepPitch,
                 )
                 SettingsStepperRow(
                     title = "Transpose",
-                    subtitle = "Higher or lower by semitones, at the same speed",
                     valueLabel = "${ui.transposeSemitones} st",
                     onMinus = { vm.setTransposeSemitones(ui.transposeSemitones - 1) },
                     onPlus = { vm.setTransposeSemitones(ui.transposeSemitones + 1) },
                 )
                 SongInfoPickerRow(
                     title = "Reverb",
-                    subtitle = "Songs sound as if played in a room or a hall",
                     currentLabel = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS.firstOrNull { it.first == ui.reverbPreset }?.second ?: "Off",
                     options = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS,
                     selectedCode = ui.reverbPreset,
@@ -2516,62 +2506,35 @@ private fun SettingsScreenBody(
 
         item {
             SettingsCard {
-                Text(text = "Music videos", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = "Video", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
                 SettingsToggleRow(
                     title = "Play songs, not music videos",
-                    subtitle = "An official music video plays as its song when YouTube Music has one",
                     checked = ui.songsNotVideos,
                     accent = accent,
                     onCheckedChange = vm::setSongsNotVideos,
                 )
                 SettingsToggleRow(
                     title = "Show music videos",
-                    subtitle = "Music videos play as moving video, with their own sound",
                     checked = ui.showMusicVideos,
                     accent = accent,
                     onCheckedChange = vm::setShowMusicVideos,
                 )
                 SettingsToggleRow(
-                    title = "Ambient light",
-                    subtitle = "Now playing glows with the artwork's colors",
-                    checked = ui.ambientLight,
-                    accent = accent,
-                    onCheckedChange = vm::setAmbientLight,
-                )
-                SettingsToggleRow(
-                    title = "Animated covers",
-                    subtitle = "Some albums' covers move in Now playing (Apple Music clips; sends each song's title and artist there)",
-                    checked = ui.animatedCovers,
-                    accent = accent,
-                    onCheckedChange = vm::setAnimatedCovers,
-                )
-                SettingsToggleRow(
                     title = "Hide videos in search",
-                    subtitle = "Only songs, albums, artists and playlists in search results",
                     checked = ui.hideVideosInSearch,
                     accent = accent,
                     onCheckedChange = vm::setHideVideosInSearch,
                 )
                 SettingsToggleRow(
                     title = "Skip non-music parts",
-                    subtitle = "Jump over talking, skits and sponsor breaks in music videos (SponsorBlock)",
                     checked = ui.skipNonMusic,
                     accent = accent,
                     onCheckedChange = vm::setSkipNonMusic,
                 )
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Video Playback Quality", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Preferred maximum resolution when watching music videos",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
                 Spacer(modifier = Modifier.height(10.dp))
+                Text("Video quality", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
+                Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val presets = listOf(
                         0 to "Auto (1080p)",
@@ -2683,7 +2646,7 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(12.dp))
                 SongInfoPickerRow(
                     title = "Proxy",
-                    subtitle = "Connect through a proxy; applies on restart",
+                    subtitle = "Applies on restart",
                     currentLabel = when (ui.proxyMode) {
                         "system" -> "System"
                         "custom" -> "Custom"
@@ -2723,7 +2686,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SongInfoPickerRow(
                     title = "Open on",
-                    subtitle = "The page the app starts on",
                     currentLabel = when (ui.startPage) {
                         "library" -> "Library"
                         "search" -> "Search"
@@ -2738,7 +2700,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Copy as YouTube links",
-                    subtitle = "Shared links point at youtube.com instead of music.youtube.com",
                     checked = ui.youtubeLinks,
                     accent = accent,
                     onCheckedChange = vm::setYoutubeLinks,
@@ -2827,7 +2788,6 @@ private fun SettingsScreenBody(
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "Download on mobile data",
-                    subtitle = "Off: downloads wait for Wi-Fi",
                     checked = ui.downloadsOnMobileData,
                     accent = accent,
                     onCheckedChange = vm::setDownloadsOnMobileData,
@@ -2870,19 +2830,21 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 @Composable
 private fun SettingsToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     checked: Boolean,
     accent: Color,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Text(text = subtitle, style = MaterialTheme.typography.bodyMedium)
+            if (subtitle.isNotBlank()) {
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
+            }
         }
         Switch(
             checked = checked,
@@ -2895,20 +2857,20 @@ private fun SettingsToggleRow(
 @Composable
 private fun SettingsStepperRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     valueLabel: String,
     onMinus: () -> Unit,
     onPlus: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle.isNotBlank()) {
-                Text(text = subtitle, style = MaterialTheme.typography.bodyMedium)
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
             }
         }
         OutlinedButton(onClick = onMinus, modifier = Modifier.size(40.dp), contentPadding = PaddingValues(0.dp)) {
@@ -2963,7 +2925,7 @@ private val LYRICS_PROVIDERS: List<Pair<String, String>> = listOf(
 @Composable
 private fun SongInfoPickerRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     currentLabel: String,
     options: List<Pair<String?, String>>,
     selectedCode: String?,
@@ -2975,22 +2937,26 @@ private fun SongInfoPickerRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { showPicker = true }
-            .padding(vertical = 4.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Text(text = subtitle, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = currentLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = accent,
-            )
+            if (subtitle.isNotBlank()) {
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
+            }
         }
+        Text(
+            text = currentLabel,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = accent,
+            maxLines = 1,
+        )
         Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = null,
             tint = YtmTokens.TextDim,
+            modifier = Modifier.padding(start = 6.dp),
         )
     }
 

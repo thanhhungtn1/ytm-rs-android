@@ -76,6 +76,24 @@ val LyricsFontChoices: List<Pair<String, String>> = listOf(
     "sans" to "System sans",
 )
 
+/** Now Playing cover shape choices (Settings › Now playing cover): key, label. */
+val NowPlayingCoverChoices: List<Pair<String, String>> = listOf(
+    "rounded" to "Rounded",
+    "record" to "Spinning record",
+)
+
+/** Spinning-record speeds (Settings › Spinning speed): seconds per revolution, label. */
+val SpinningSpeedChoices: List<Pair<Int, String>> = listOf(
+    15 to "15s per turn",
+    30 to "30s per turn",
+    60 to "60s per turn",
+    120 to "120s per turn",
+)
+
+/** A stored spinning speed outside the choices (e.g. from an older build) reads as the desktop default. */
+fun normalizeSpinningSpeedSecs(secs: Int): Int =
+    if (SpinningSpeedChoices.any { it.first == secs }) secs else 60
+
 /** The font family a lyrics-font [key] names; unknown keys fall back to Inter. */
 fun lyricsFontFamily(key: String?): FontFamily = when (key) {
     "serif" -> FontFamily.Serif
