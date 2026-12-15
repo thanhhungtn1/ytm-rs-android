@@ -30,9 +30,14 @@ pub struct UnlikeVersions {
 }
 
 pub enum Req {
-    /// Home feed, optionally filtered by a mood chip's params.
-    Home(Option<String>),
-    HomeMore(String),
+    /// An own playlist's suggested songs, for request `generation` as the account of `epoch`:
+    /// the first batch from the token its page named, or with `refresh` the next batch.
+    Suggestions { playlist_id: String, token: String, refresh: bool, generation: u64, epoch: u64 },
+    /// Home feed, optionally filtered by a mood chip's params, and whether music videos are
+    /// kept in (Show music videos on Home, as it is when asked).
+    Home(Option<String>, bool),
+    /// Home's next page, with the same switch.
+    HomeMore(String, bool),
     MoreQuickPicks(String),
     Explore(Vec<String>),
     /// A Moods & genres category, by its browse params.
@@ -104,7 +109,7 @@ pub enum Req {
     ArtistPicture { id: String, name: String },
     /// Romanization and translation for the lyric lines of one source. `generation` comes
     /// back with the answer, so one about lines the lyrics no longer are is never shown.
-    LyricsExtras { video_id: String, source: String, lines: Vec<String>, lang: Option<String>, target: String, generation: u64 },
+    LyricsExtras { video_id: String, source: String, lines: Vec<String>, lang: Option<String>, target: String, translate: bool, generation: u64 },
     /// Process cover art for the background; `key` is echoed back. `None`: the song has
     /// no cover (answered at once, with none).
     Art { key: String, url: Option<String> },
@@ -138,6 +143,8 @@ pub enum Req {
     MusicVideo(Track),
     /// The animated cover standing in for a song's cover, if it has one.
     Canvas(Track),
+    /// The album of a song whose listing didn't name one (a song played from a card).
+    SongAlbum(String),
     /// Resolve and download a track ahead of time so skipping to it is instant.
     Prefetch { video_id: String, song_of: Option<Track> },
     /// Open and queue the next track's decoder ahead of the current song's end for gapless playback.
@@ -187,14 +194,14 @@ pub enum Req {
 impl Req {
     fn name(&self) -> &'static str {
         match self {
-            Req::Home(_) | Req::HomeMore(_) => crate::tr!("settings-home"),
+            Req::Home(..) | Req::HomeMore(..) => crate::tr!("settings-home"),
             Req::MoreQuickPicks(_) => crate::tr!("nav-quick-picks"),
             Req::Explore(_) => crate::tr!("nav-explore"),
             Req::Mood(_) => crate::tr!("nav-mood-genres"),
             Req::Search(_) | Req::SearchSignedOut(_) | Req::SearchIn { .. } | Req::SearchMore { .. } => crate::tr!("settings-search"),
             Req::Suggest { .. } => crate::tr!("settings-search"),
             Req::ForgetSearch(_) => crate::tr!("nav-remove-recent-search"),
-            Req::Album { .. } => crate::tr!("ui-album"),
+            Req::Album { .. } | Req::SongAlbum(_) => crate::tr!("ui-album"),
             Req::Artist(_) | Req::ArtistReleases { .. } => crate::tr!("ui-artist"),
             Req::Playlist { .. } => crate::tr!("transfer-playlist"),
             Req::Library => crate::tr!("nav-library"),
@@ -217,6 +224,7 @@ impl Req {
             Req::Radio { .. } => crate::tr!("ui-radio"),
             Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } => crate::tr!("player-comments"),
             Req::Related { .. } => crate::tr!("player-related"),
+            Req::Suggestions { .. } => crate::tr!("ui-suggested-songs"),
             Req::Link { .. } => crate::tr!("link-open"),
             Req::PlayCollection { .. } => crate::tr!("settings-playback"),
             Req::Play { .. } => crate::tr!("settings-playback"),
@@ -250,7 +258,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics { .. } | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Suggestions { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(..) | Req::Lyrics { .. } | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. } | Req::SongAlbum(_))
     }
 }
 
@@ -284,6 +292,8 @@ pub enum LinkUse {
     Open,
     /// Its song goes to the queue's end.
     Queue,
+    /// Its song goes right after the one playing.
+    PlayNext,
     /// Its song shows under the search box.
     Preview,
 }
@@ -298,6 +308,8 @@ pub enum LinkTo {
 
 pub struct Explore {
     pub new_albums: Vec<Card>,
+    /// Every new album and single, as YouTube Music's own page lists them: Show all's.
+    pub new_all: Vec<Card>,
     pub charts: Vec<Card>,
     pub top: Vec<Track>,
     /// Moods & genres: the categories it opens.
@@ -378,6 +390,10 @@ pub struct Collection {
     pub owned: bool,
     /// Your own playlist's sort orders, from YouTube Music's menu. Empty for anything else.
     pub sorts: Vec<PlaylistSort>,
+    /// The token that asks for your own playlist's suggested songs, from the page that
+    /// listed it (see `ytm::playlist_suggestions`). `None` for anything else, or when
+    /// YouTube Music offers none for it.
+    pub suggestions_token: Option<String>,
 }
 
 /// One of YouTube Music's orders for your own playlist. Picking one saves it to the
@@ -591,6 +607,8 @@ pub enum Resp {
     VideoStream { video_id: String, max_height: u32, stream: Option<innertube::VideoStream> },
     /// `clip`: the HLS playlist of the song's animated cover; `None`: it has none.
     Canvas { video_id: String, clip: Option<String> },
+    /// `Req::SongAlbum`'s answer, when the song has an album.
+    SongAlbum { video_id: String, album: crate::model::Link },
     Suggest { query: String, round: u64, terms: Vec<ytm::Suggestion>, hits: Vec<Card> },
     /// An album or playlist; `more`: the rest of its songs follow in `CollectionMore`.
     Collection { load: u64, c: Collection, more: bool },
@@ -653,6 +671,8 @@ pub enum Resp {
     CommentsPage { token: String, page: Option<serde_json::Value> },
     /// Related shelves for this request generation and account epoch. `None` means it failed.
     Related { generation: u64, epoch: u64, shelves: Option<Vec<crate::model::Shelf>> },
+    /// A playlist's suggested songs, for that request and account epoch; `None` means it failed.
+    Suggestions { id: String, generation: u64, epoch: u64, batch: Option<ytm::SuggestedSongs> },
     /// Or why it can't be opened.
     Link { link: Link, to: LinkUse, found: Result<LinkTo, String> },
     /// What was asked to play (a `Req::PlayCollection`), its name, and its songs.
@@ -679,6 +699,9 @@ pub enum Resp {
     RemoveFailed { id: String, video_ids: Vec<String>, error: String },
     /// A playlist wasn't deleted, though it's left the library here already.
     DeleteFailed { error: String },
+    /// A removal from the library answered: `Ok`, the list it changed; `Err`, why YouTube
+    /// Music didn't take it, though it's gone from here already.
+    RemovedFromLibrary { target: Target, result: Result<String, String> },
     /// `done`, here and below: an answer to an add the Add to playlist dialog's Done sent.
     AddedToPlaylist { id: String, video_ids: Vec<String>, error: Option<String>, done: bool },
     /// None of `tracks` went in: some are in the playlist already ([`ytm::Duplicates::Ask`]).
@@ -748,7 +771,9 @@ impl Resp {
                 | Resp::Link { .. }
                 | Resp::Subscribed { .. }
                 | Resp::Related { .. }
+                | Resp::Suggestions { .. }
                 | Resp::SpeedDialChanged { .. }
+                | Resp::RemovedFromLibrary { .. }
         )
     }
 
@@ -1695,8 +1720,8 @@ impl Backend {
         let (what, quiet) = (req.name(), req.quiet());
         let res: anyhow::Result<Option<Resp>> = async {
             Ok(Some(match req {
-                Req::Home(params) => Resp::Home(ytm::home(api, params.as_deref(), me).await?),
-                Req::HomeMore(token) => Resp::HomeMore(ytm::home_more(api, &token, me).await?),
+                Req::Home(params, videos) => Resp::Home(ytm::home(api, params.as_deref(), me, videos).await?),
+                Req::HomeMore(token, videos) => Resp::HomeMore(ytm::home_more(api, &token, me, videos).await?),
                 Req::MoreQuickPicks(seed) => {
                     let tracks = ytm::radio(api, &seed, None, me, 0).await?;
                     Resp::QuickPicksMore { seed, tracks }
@@ -1753,6 +1778,10 @@ impl Backend {
                 },
                 Req::ServerQueue => match ytm::server_queue(api).await? {
                     Some(q) => Resp::ServerQueue(q),
+                    None => return Ok(None),
+                },
+                Req::SongAlbum(video_id) => match ytm::song(api, &video_id, me).await?.and_then(|t| t.album).filter(|a| !a.name.trim().is_empty()) {
+                    Some(album) => Resp::SongAlbum { video_id, album },
                     None => return Ok(None),
                 },
                 Req::SongRating { video_id, round } => {
@@ -1856,6 +1885,17 @@ impl Backend {
                     }
                     Resp::Related { generation, epoch, shelves: shelves.ok() }
                 }
+                Req::Suggestions { playlist_id, token, refresh, generation, epoch } => {
+                    // Asked as an account signed out of since: not asked as this one.
+                    if api.epoch() != epoch {
+                        return Ok(None);
+                    }
+                    let batch = ytm::playlist_suggestions(api, &token, refresh).await;
+                    if let Err(e) = &batch {
+                        log::warn!("suggestions for {playlist_id}: {e:#}");
+                    }
+                    Resp::Suggestions { id: playlist_id, generation, epoch, batch: batch.ok() }
+                }
                 Req::CommentAction { endpoint, body, tag } => {
                     // As the account: only ever from a click (Comment, Reply, the thumb).
                     let page = api.call_signed_in(&endpoint, body).await;
@@ -1879,9 +1919,9 @@ impl Backend {
                     let found = ytm::search_cards(api, &name, ytm::Filter::Artists, false).await?;
                     Resp::ArtistPicture { pic: artist_pic(&found, &id, &name), id }
                 }
-                Req::LyricsExtras { video_id, source, lines, lang, target, generation } => {
+                Req::LyricsExtras { video_id, source, lines, lang, target, translate, generation } => {
                     let key = format!("{video_id}_{source}");
-                    let Some(extras) = self.translate.extras(&key, &lines, lang.as_deref(), &target).await else { return Ok(None) };
+                    let Some(extras) = self.translate.extras(&key, &lines, lang.as_deref(), &target, translate).await else { return Ok(None) };
                     Resp::LyricsExtras { video_id, source, target, extras, generation }
                 }
                 Req::Art { key, url } => {
@@ -2240,22 +2280,35 @@ impl Backend {
                     Resp::Collaboration(ytm::collaboration(api, &info.playlist_id).await?)
                 }
                 Req::SaveToLibrary { target, save } => {
-                    let change = if save { PlaylistChange::SavedToLibrary } else { PlaylistChange::RemovedFromLibrary };
-                    match target {
-                        Target::Song(t) => {
-                            ytm::save_song(api, &t.id, save).await?;
-                            Resp::PlaylistChanged { id: ytm::LIBRARY_SONGS.to_owned(), change }
+                    let changed = async {
+                        match &target {
+                            Target::Song(t) => {
+                                ytm::save_song(api, &t.id, save).await?;
+                                Ok(ytm::LIBRARY_SONGS.to_owned())
+                            }
+                            Target::Album(id) => {
+                                let list = ytm::album_playlist(api, id).await?;
+                                ytm::save_collection(api, &list, save).await?;
+                                Ok(list)
+                            }
+                            Target::Playlist(id) => {
+                                ytm::save_collection(api, id, save).await?;
+                                Ok(id.clone())
+                            }
+                            Target::Artist(_) => anyhow::bail!("an artist isn't saved to the library"),
                         }
-                        Target::Album(id) => {
-                            let list = ytm::album_playlist(api, &id).await?;
-                            ytm::save_collection(api, &list, save).await?;
-                            Resp::PlaylistChanged { id: list, change }
-                        }
-                        Target::Playlist(id) => {
-                            ytm::save_collection(api, &id, save).await?;
-                            Resp::PlaylistChanged { id, change }
-                        }
-                        Target::Artist(_) => anyhow::bail!("an artist isn't saved to the library"),
+                    }
+                    .await;
+                    match (save, changed) {
+                        (true, changed) => Resp::PlaylistChanged { id: changed?, change: PlaylistChange::SavedToLibrary },
+                        // Taken out here already: the app puts back what YouTube Music still has.
+                        (false, result) => Resp::RemovedFromLibrary {
+                            target,
+                            result: result.map_err(|e| {
+                                log::warn!("{what} failed: {e:#}");
+                                crate::tr!("backend-error", operation = what, error = e.to_string())
+                            }),
+                        },
                     }
                 }
                 Req::SpeedDial { target, pin } => {
@@ -2299,8 +2352,10 @@ impl Backend {
         let api = &*self.api;
         let (charts, new, moods) = tokio::join!(ytm::charts(api), ytm::new_albums(api, me), ytm::moods(api, me));
         let charts = charts?;
+        let new = distinct_releases(new.unwrap_or_default());
         Ok(Resp::Explore(Explore {
-            new_albums: popular_new_albums(&new.unwrap_or_default(), &charts.artists, preferred_artists),
+            new_albums: popular_new_albums(&new, &charts.artists, preferred_artists),
+            new_all: new,
             charts: charts.playlists,
             top: charts.top,
             moods: moods.unwrap_or_default(),
@@ -2463,7 +2518,7 @@ impl Backend {
         // first: it gets the whole bandwidth.
         let backup_stream = self.backup_stream.load(Ordering::Relaxed);
         let playing = self.current.lock().unwrap().as_ref().map(|(_, s)| s.clone());
-        let (found, ()) = tokio::join!(self.find_stream(&video_id), async {
+        let (found, ()) = tokio::join!(self.find_stream(&video_id, &moot), async {
             if let Some(s) = playing {
                 s.finished().await;
             }
@@ -2652,6 +2707,8 @@ impl Backend {
 
     async fn start_playback(&self, listed: &str, song_of: Option<&Track>, carried: Option<Track>, generation: u64, at: std::time::Duration, report: bool) -> anyhow::Result<()> {
         let t0 = std::time::Instant::now();
+        // Skipped past: a wait for its stream ends there.
+        let skipped = || self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation;
         // A music video plays as its song when one is found in time (or goes on as the
         // one it was). From here on, everything (prefetch, replay, history) goes by what
         // actually plays.
@@ -2667,7 +2724,7 @@ impl Backend {
                     Err(_) => {
                         // Just its start, until it turns out to be the one that plays.
                         let (this, id) = (self.clone(), listed.to_owned());
-                        early.0 = Some(tokio::spawn(async move { this.open_stream(&id, true).await }));
+                        early.0 = Some(tokio::spawn(async move { this.open_stream(&id, true, &|| this.audio.status.wanted_gen.load(Ordering::Relaxed) != generation).await }));
                         lookup.await
                     }
                 }
@@ -2723,10 +2780,11 @@ impl Backend {
                         log::debug!("play {video_id} (gen {generation}): stream opened during the song lookup");
                         open.await.map_err(anyhow::Error::from).flatten()
                     }
-                    None => self.open_stream(&video_id, false).await,
+                    None => self.open_stream(&video_id, false, &skipped).await,
                 };
                 match opened {
                     Ok(s) => s,
+                    Err(_) if skipped() => return Ok(()),
                     // The song won't play: the music video still does.
                     Err(e) if song.is_some() => {
                         log::warn!("{listed}'s song {video_id} won't play ({e:#}); playing the music video");
@@ -2741,7 +2799,7 @@ impl Backend {
                         };
                         match opened {
                             Some(s) => s,
-                            None => self.open_stream(listed, false).await?,
+                            None => self.open_stream(listed, false, &skipped).await?,
                         }
                     }
                     Err(e) => return Err(e),
@@ -2757,6 +2815,11 @@ impl Backend {
                 let _ = self.tx.send(Resp::PlayingAs { generation, listed: listed.to_owned(), song: Some(song) });
                 (self.wake)();
             }
+        } else if song_of.is_some() && !was_carried {
+            // Looked up and not found (or it wouldn't open): the music video plays, and the
+            // UI, which waited to know, may ask SponsorBlock about it now.
+            let _ = self.tx.send(Resp::PlayingAs { generation, listed: listed.to_owned(), song: None });
+            (self.wake)();
         }
         let video_id = video_id.as_str();
         *self.current.lock().unwrap() = Some((video_id.to_owned(), shared.clone()));
@@ -2854,12 +2917,13 @@ impl Backend {
         .or_else(|| self.staged.lock().unwrap().as_ref().filter(|(_, id, s)| *id == video_id && self.stream_usable(s)).map(|(_, _, s)| s.clone()));
         let shared = match buffered {
             Some(s) => s,
-            None => match self.open_stream(&video_id, false).await {
+            None => match self.open_stream(&video_id, false, &|| !still_staged()).await {
                 Ok(s) => s,
+                Err(_) if !still_staged() => return Ok(()),
                 Err(e) if song.is_some() => {
                     log::warn!("stage: {listed}'s song {video_id} failed ({e:#}); falling back to music video");
                     (song, video_id) = (None, listed.to_owned());
-                    self.open_stream(listed, false).await?
+                    self.open_stream(listed, false, &|| !still_staged()).await?
                 }
                 Err(e) => return Err(e),
             },
@@ -3111,18 +3175,19 @@ impl Backend {
         Ok(found.map(|video| ytm::MusicVideo { video, offset_ms: 0 }))
     }
 
-    async fn open_stream(&self, video_id: &str, prefetch: bool) -> anyhow::Result<Arc<Shared>> {
-        let found = self.find_stream(video_id).await?;
+    /// `cancel`: the play or prefetch it's for is moot, so a wait for the stream ends.
+    async fn open_stream(&self, video_id: &str, prefetch: bool, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<Arc<Shared>> {
+        let found = self.find_stream(video_id, cancel).await?;
         Ok(self.start_stream(video_id, found, prefetch))
     }
 
     /// The saved download, or a stream URL to download from.
-    async fn find_stream(&self, video_id: &str) -> anyhow::Result<Found> {
+    async fn find_stream(&self, video_id: &str, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<Found> {
         let id = video_id.to_owned();
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
             return Ok(Found::Saved(shared));
         }
-        let (source, s) = self.resolve(video_id, Want::Play).await?;
+        let (source, s) = self.resolve(video_id, Want::Play, cancel).await?;
         Ok(Found::Url(source, s))
     }
 
@@ -3186,7 +3251,7 @@ impl Backend {
             let (this, id, starts) = (this.clone(), id.clone(), starts.clone());
             Box::pin(async move {
                 let want = if opus { Want::Opus } else { Want::Aac };
-                let s = this.resolve_from(source, &id, want).await?;
+                let s = this.resolve_from(source, &id, want, &|| false).await?;
                 // The buffer is laid out for the format it started with.
                 anyhow::ensure!(s.opus == opus, "the stream changed format");
                 // A podcast host may put other ads in, which makes another file.
@@ -3221,7 +3286,7 @@ impl Backend {
         let mut tries = 0;
         let shared = loop {
             tries += 1;
-            let (source, s) = self.resolve(&t.id, if opus { Want::Opus } else { Want::Aac }).await?;
+            let (source, s) = self.resolve(&t.id, if opus { Want::Opus } else { Want::Aac }, &|| false).await?;
             log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
             anyhow::ensure!(!opus || s.opus || !crate::downloads::opus_only(), "this song has no Opus stream, and downloads are set to skip it");
             anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");
@@ -3281,9 +3346,8 @@ impl Backend {
         .await?;
         let skipped = listed.len() - todo.len();
         // An album or playlist of its own, not a selection, with the setting on.
-        let folder = key.as_ref().filter(|_| crate::downloads::per_list()).map(|id| crate::downloads::ListFolder {
-            id: id.clone(),
-            name: crate::downloads::list_name(&title, matches!(target, Some(Target::Album(_))), &listed),
+        let folder = key.as_ref().filter(|_| crate::downloads::per_list()).map(|id| {
+            crate::downloads::ListFolder::of(id, &title, matches!(target, Some(Target::Album(_))), &listed, crate::downloads::per_artist())
         });
         let kept_as = kept.as_ref().map(|k| self.kept_as(&k.id));
         let theirs = {
@@ -3427,7 +3491,7 @@ impl Backend {
     /// (`want` other than `Play`) takes the high quality stream whatever the setting, and
     /// waits for the solver it needs. Playback takes Opus where there is one (Premium's
     /// 774 at ~256 kbps, else 251); a download takes the format it's saved in.
-    async fn resolve(&self, video_id: &str, want: Want) -> anyhow::Result<(Source, ResolvedStream)> {
+    async fn resolve(&self, video_id: &str, want: Want, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(Source, ResolvedStream)> {
         let best = want != Want::Play;
         let hq = best || self.hq.load(Ordering::Relaxed);
         if best
@@ -3455,10 +3519,10 @@ impl Backend {
             && self.is_premium(&session).await
             && !self.refused(video_id, Source::WebMusic)
         {
-            match self.resolve_from(Source::WebMusic, video_id, want).await {
+            match self.resolve_from(Source::WebMusic, video_id, want, cancel).await {
                 // No Opus for an .opus download: visionOS's 251, else this 256 kbps AAC.
                 Ok(aac) if want == Want::Opus && !aac.opus && !visionos_out() => {
-                    return Ok(match self.resolve_from(Source::VisionOs, video_id, want).await {
+                    return Ok(match self.resolve_from(Source::VisionOs, video_id, want, cancel).await {
                         Ok(s) if s.opus => (Source::VisionOs, s),
                         _ => (Source::WebMusic, aac),
                     });
@@ -3473,7 +3537,7 @@ impl Backend {
         }
         // Downloads stay on the file stream: they're saved as the file it is.
         if !best && self.visionos_hls.load(Ordering::Relaxed) && !self.refused(video_id, Source::VisionOsHls) {
-            match self.resolve_from(Source::VisionOsHls, video_id, Want::Aac).await {
+            match self.resolve_from(Source::VisionOsHls, video_id, Want::Aac, cancel).await {
                 Ok(s) => return Ok((Source::VisionOsHls, s)),
                 // The signed-in paths below take it.
                 Err(e) if needs_account(&e) => {}
@@ -3484,21 +3548,22 @@ impl Backend {
         // players after it take it.
         if visionos_out() {
             if let Some(session) = self.api.account() {
-                match self.signed_in(&session, video_id, want, false).await {
+                match self.signed_in(&session, video_id, want, false, cancel).await {
                     Ok(found) => return Ok(found),
+                    Err(e) if e.is::<ytdlp::Cancelled>() => return Err(e),
                     Err(e) => log::warn!("{video_id}: no signed-in player took it ({e:#}); trying iOS Producer"),
                 }
             }
             anyhow::ensure!(!self.refused(video_id, Source::IosProducer), "{}", crate::tr!("backend-stream-refused"));
-            return Ok((Source::IosProducer, self.resolve_from(Source::IosProducer, video_id, Want::Aac).await?));
+            return Ok((Source::IosProducer, self.resolve_from(Source::IosProducer, video_id, Want::Aac, cancel).await?));
         }
-        match self.resolve_from(Source::VisionOs, video_id, want).await {
+        match self.resolve_from(Source::VisionOs, video_id, want, cancel).await {
             Ok(s) => Ok((Source::VisionOs, s)),
             // Age-restricted or Premium-only: only signed-in web players get it.
             Err(e) if needs_account(&e) => {
                 log::info!("{video_id} needs a signed-in player ({e:#})");
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-                self.signed_in(&session, video_id, want, bot_check(&e)).await
+                self.signed_in(&session, video_id, want, bot_check(&e), cancel).await
             }
             // visionOS answers the same for a video that's gone, one blocked where the
             // user is (#373), a Made for Kids song (#497), and an episode of a podcast added
@@ -3507,11 +3572,12 @@ impl Backend {
             // so the others don't wait for it.
             Err(e) if not_available(&e) => {
                 if let Some(session) = self.api.account().filter(|_| !web_refused) {
-                    match self.signed_in_retry(&session, video_id, want).await {
+                    match self.signed_in_retry(&session, video_id, want, cancel).await {
                         Ok(found) => {
                             log::info!("{video_id}: visionOS said {e}; {:?} plays it", found.0);
                             return Ok(found);
                         }
+                        Err(web) if web.is::<ytdlp::Cancelled>() => return Err(web),
                         Err(web) if web.downcast_ref::<innertube::Refused>().is_some() => {
                             log::info!("{video_id}: the signed-in web player says {web} too");
                         }
@@ -3521,7 +3587,7 @@ impl Backend {
                 if self.refused(video_id, Source::IosProducer) {
                     return Err(anyhow::anyhow!("{}", crate::tr!("backend-stream-refused")));
                 }
-                match self.resolve_from(Source::IosProducer, video_id, Want::Aac).await {
+                match self.resolve_from(Source::IosProducer, video_id, Want::Aac, cancel).await {
                     Ok(s) => {
                         log::info!("{video_id}: visionOS said {e}; iOS Producer plays it");
                         Ok((Source::IosProducer, s))
@@ -3539,7 +3605,7 @@ impl Backend {
     /// For a song visionOS says isn't available, ask the signed-in web player: an RSS
     /// episode plays from its feed, and a song it plays comes from it with Premium, else
     /// from yt-dlp. A video that's gone costs that one request, as it did before.
-    async fn signed_in_retry(&self, session: &webmusic::Session, video_id: &str, want: Want) -> anyhow::Result<(Source, ResolvedStream)> {
+    async fn signed_in_retry(&self, session: &webmusic::Session, video_id: &str, want: Want, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(Source, ResolvedStream)> {
         if !self.refused(video_id, Source::Feed)
             && let Some(feed) = session.feed(&self.http(), &self.jsc, video_id).await?
         {
@@ -3548,12 +3614,12 @@ impl Backend {
         let source = if self.is_premium(session).await { Source::WebMusic } else { Source::YtDlp };
         // iOS Producer, after this, may still have it.
         anyhow::ensure!(!self.refused(video_id, source), "{source:?} refused this song lately");
-        Ok((source, self.resolve_from(source, video_id, want).await?))
+        Ok((source, self.resolve_from(source, video_id, want, cancel).await?))
     }
 
     /// A song visionOS can't play, from the signed-in players in turn (`signed_in_order`).
     /// `blocked`: visionOS ran into YouTube's bot check.
-    async fn signed_in(&self, session: &webmusic::Session, video_id: &str, want: Want, blocked: bool) -> anyhow::Result<(Source, ResolvedStream)> {
+    async fn signed_in(&self, session: &webmusic::Session, video_id: &str, want: Want, blocked: bool, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(Source, ResolvedStream)> {
         let premium = self.is_premium(session).await;
         // Downloads stay on the file stream: they're saved as the file it is.
         let safari = want == Want::Play && self.backup_stream.load(Ordering::Relaxed);
@@ -3568,8 +3634,10 @@ impl Backend {
             {
                 return Ok((Source::Feed, s));
             }
-            match self.resolve_from(source, video_id, want).await {
+            match self.resolve_from(source, video_id, want, cancel).await {
                 Ok(s) => return Ok((source, s)),
+                // Skipped while it waited: no next source.
+                Err(e) if e.is::<ytdlp::Cancelled>() => return Err(e),
                 Err(e) => {
                     log::warn!("{source:?} failed for {video_id} ({e:#})");
                     last = Some(e);
@@ -3601,7 +3669,7 @@ impl Backend {
 
     /// The stream `want` takes from `source`: Opus can come from visionOS (251), the web
     /// player (Premium's 774 too) or, for a download, yt-dlp (251); HLS is AAC.
-    async fn resolve_from(&self, source: Source, video_id: &str, want: Want) -> anyhow::Result<ResolvedStream> {
+    async fn resolve_from(&self, source: Source, video_id: &str, want: Want, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<ResolvedStream> {
         let plain = |s: innertube::Stream, ua: &str| ResolvedStream {
             media: stream::Media::File(s.url),
             starts: None,
@@ -3641,7 +3709,7 @@ impl Backend {
                     (_, Want::Opus) => ytdlp::Format::Opus,
                     _ => ytdlp::Format::File,
                 };
-                let s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, format).await?;
+                let s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, format, cancel).await?;
                 // Cookies Google replaced while yt-dlp used the session.
                 self.api.keep(&session, s.replaced.iter().map(String::as_str));
                 if format == ytdlp::Format::SafariHls {
@@ -3975,6 +4043,18 @@ fn same_segments(source: Source, old: Option<&[f64]>, new: Option<&[f64]>) -> bo
 /// Nothing in that answer tells the two apart.
 fn not_available(e: &anyhow::Error) -> bool {
     e.downcast_ref::<innertube::Refused>().is_some_and(|r| matches!(r.status.as_str(), "ERROR" | "UNPLAYABLE"))
+}
+
+/// The release feed without its repeats, in its own order.
+fn distinct_releases(albums: Vec<Card>) -> Vec<Card> {
+    let mut seen = std::collections::HashSet::new();
+    albums
+        .into_iter()
+        .filter(|album| seen.insert(match &album.target {
+            Target::Album(id) => id.clone(),
+            _ => album.title.clone(),
+        }))
+        .collect()
 }
 
 /// Keep the signed-in release feed's order, using US charts and the user's home artists.
@@ -4362,7 +4442,7 @@ mod download_queue_tests {
     #[test]
     fn a_song_goes_in_the_folder_of_the_first_run_that_wants_it() {
         let mut q = DownloadQueue::default();
-        let folder = |id: &str| Some(crate::downloads::ListFolder { id: id.into(), name: id.into() });
+        let folder = |id: &str| Some(crate::downloads::ListFolder { id: id.into(), name: id.into(), artist: None });
         q.add(Some("A".into()), "A".into(), 2, songs(&["1", "2"]), folder("A"), None);
         q.add(Some("B".into()), "B".into(), 2, songs(&["2", "3"]), folder("B"), None);
         q.add(None, String::new(), 1, songs(&["4"]), None, None);
@@ -4425,6 +4505,13 @@ mod explore_tests {
             links: artist_id.map(|id| model::Link { name: "Artist".into(), id: Some(id.into()) }).into_iter().collect(),
             album: None,
         }
+    }
+
+    #[test]
+    fn show_all_lists_every_new_release_once_in_the_feeds_order() {
+        let album = |title: &str, id: &str| card(title, Target::Album(id.into()), None, "");
+        let found = distinct_releases(vec![album("One", "a"), album("Two", "b"), album("One again", "a"), album("Three", "c")]);
+        assert_eq!(found.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["One", "Two", "Three"]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 ui-try-again = Try again
 ui-new-playlist = New playlist
 ui-play = Play
+ui-play-all = Play all
 ui-pause = Pause
 ui-resume = Resume
 ui-resume-from = Continue from { $title }
@@ -25,6 +26,19 @@ ui-artist = Artist
 ui-album = Album
 ui-title = Title
 ui-duration = Duration
+ui-duration-seconds = { $seconds } sec
+ui-duration-minutes = { $minutes } min
+ui-duration-minutes-seconds = { $minutes } min, { $seconds } sec
+ui-duration-hours = { $hours } hr
+ui-duration-hours-minutes = { $hours } hr, { $minutes } min
+ui-duration-days = { $days ->
+    [one] 1 day
+   *[other] { $days } days
+}
+ui-duration-days-hours = { $days ->
+    [one] 1 day
+   *[other] { $days } days
+}, { $hours } hr
 ui-now-playing = Now playing
 ui-open-now-playing = Open now playing
 ui-close-now-playing = Close now playing
@@ -38,12 +52,17 @@ ui-auto-similar = Autoplay similar songs
 ui-add-queue = Add to queue
 ui-remove-queue = Remove from queue
 ui-add-playlist = Add to playlist
+ui-suggested-songs = Suggested songs
+ui-suggested-refresh = Refresh
+ui-suggested-add = Add to this playlist
 ui-remove-playlist = Remove from playlist
 ui-save-library = Save to library
 ui-remove-library = Remove from library
 ui-like = Like
 ui-like-song = Like song
 ui-dislike-song = Dislike song
+ui-hide-song = Hide song
+ui-unhide-song = Unhide song
 ui-unlike = Remove like
 ui-remove-dislike = Remove dislike
 ui-undo = Undo

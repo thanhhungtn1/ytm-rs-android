@@ -100,6 +100,13 @@ impl App {
                 self.queue_list = self.page_queue_list();
                 self.play_offline_list(tracks, i);
             }
+            Action::PlayAll(tracks) => {
+                self.queue_source = None;
+                self.queue_list = None;
+                // A radio still on its way was for the queue this replaces, even if its song is in it.
+                self.radio_pending = None;
+                self.play_list(tracks, 0);
+            }
             Action::Play(tracks, i) => {
                 self.queue_source = self.page_source();
                 self.queue_list = self.page_queue_list();
@@ -336,6 +343,15 @@ impl App {
                 self.backend.request(Req::RemoveRating { video_id, was_disliked: true });
             }
             Action::RemoveLike(track) => self.request_unlike(Unlike::Rating(track)),
+            Action::Hide(id, hide) => {
+                // A hidden song staged to follow gapless is dropped (`sync_staged`).
+                let hidden = std::sync::Arc::make_mut(&mut self.hidden_tracks);
+                if hide {
+                    hidden.insert(id);
+                } else {
+                    hidden.remove(&id);
+                }
+            }
             Action::Share(target) => {
                 self.share_pending = Some(share_url(&target, self.youtube_links));
                 self.toast(crate::tr!("status-link-copied"));
@@ -360,7 +376,15 @@ impl App {
                 self.backend.request(Req::Download { track, for_video });
             }
             Action::DownloadMany(target, title, tracks) => {
-                self.backend.request(Req::DownloadMany { target, title, tracks, confirmed: false, kept: None });
+                if self.keep_downloaded_playlists
+                    && self.logged_in
+                    && let Some(Target::Playlist(id)) = &target
+                    && !self.wants_downloaded(id)
+                {
+                    self.keep_downloaded(id, true);
+                } else {
+                    self.backend.request(Req::DownloadMany { target, title, tracks, confirmed: false, kept: None });
+                }
             }
             Action::ExportPlaylist { id, title, format } => self.backend.request(Req::ExportPlaylist { id, title, format }),
             Action::DeleteDownload(t) => self.backend.request(Req::Delete { track: t }),
@@ -476,8 +500,18 @@ impl App {
             Action::SaveToLibrary(target, save) => {
                 if !self.logged_in {
                     self.toast(crate::tr!("status-sign-in-save"));
+                } else if !save {
+                    self.remove_from_library_soon(target);
+                } else if self.removing_from_library(&target) {
+                    self.undo();
+                } else if self.save_again_after_removal(&target) {
+                    // Its removal is on its way: shown saved now, and saved once that's answered.
                 } else {
-                    self.backend.request(Req::SaveToLibrary { target, save });
+                    // Not shown as being removed any more (a removal this app no longer keeps).
+                    if let Target::Song(t) = &target {
+                        super::saved::set_removing_song(&t.id, false);
+                    }
+                    self.backend.request(Req::SaveToLibrary { target, save: true });
                 }
             }
             Action::SpeedDial(target, pin) => self.backend.request(Req::SpeedDial { target, pin }),
@@ -822,6 +856,38 @@ impl App {
         }
     }
 
+    /// Plays on `to` from now on, `name` saying which it is while it isn't found.
+    pub(super) fn set_destination(&mut self, to: crate::destination::Destination, name: String) {
+        self.audio.send(crate::audio::AudioCmd::SetDestination(to.clone()));
+        self.destination = to;
+        self.destination_name = name;
+    }
+
+    /// The keyboard shortcut for it (Settings > Keyboard shortcuts): jump between the two
+    /// pinned devices. The pin the app isn't playing through wins. A pinned card that isn't
+    /// connected is still picked, as in Play on, and the system's default plays until it's
+    /// back: the toast says so rather than that it's playing there.
+    pub(super) fn toggle_pinned_device(&mut self) {
+        use crate::destination::Destination;
+        let Some((to, name)) = next_pin(&self.destination, self.pinned_a.clone(), self.pinned_b.clone()) else {
+            return;
+        };
+        let said = match &to {
+            Destination::Local(Some(id)) => {
+                // Listed as Play on lists them, around the device playing, so its label
+                // finds this one too.
+                self.output_devices = crate::audio::output_devices(Some(id));
+                super::pages::card_label(id, &name, &self.output_devices)
+            }
+            _ => Ok(name.clone()),
+        };
+        self.set_destination(to, name);
+        self.toast(match said {
+            Ok(name) => crate::tr!("settings-playing-on", name = name.as_str()),
+            Err(missing) => missing,
+        });
+    }
+
     /// Now playing on its lyrics, or, on them already, on its art (L and the lyrics button).
     /// It stays open, as for Q, so full screen stays too.
     pub(super) fn toggle_lyrics(&mut self) {
@@ -905,6 +971,26 @@ impl App {
         }
         ctx.request_repaint();
     }
+}
+
+/// The song a song row's click would play, for choosing a transfer match with it instead
+/// (`Rows::play`). Only rows ask: a page's Play, Resume and Radio pills, a menu's Start
+/// radio and the like still play while a match is being chosen.
+pub(super) fn picked_track(a: &Action) -> Option<Track> {
+    match a {
+        Action::Play(tracks, i) | Action::PlayFound(tracks, i) => tracks.get(*i).cloned(),
+        _ => None,
+    }
+}
+
+/// The pinned device a switch goes to: the one the app isn't playing through. With one
+/// pin or none, or the same device pinned twice, there is nowhere to go.
+fn next_pin(current: &crate::destination::Destination, a: Option<super::Pin>, b: Option<super::Pin>) -> Option<super::Pin> {
+    let (Some(a), Some(b)) = (a, b) else { return None };
+    if a.0 == b.0 {
+        return None;
+    }
+    if *current == a.0 { Some(b) } else { Some(a) }
 }
 
 /// Whether a link to it opens for others: an uploaded album's or artist's page opens
@@ -1124,5 +1210,47 @@ mod unlike_tests {
         let versions = unlike_versions(&tracks, |id| id == "disliked");
         assert_eq!(versions.stand_ins, HashMap::from([("audio".to_owned(), "video".to_owned())]));
         assert_eq!(versions.keep, ["disliked".to_owned()].into());
+    }
+}
+
+#[cfg(test)]
+mod transfer_pick_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_that_plays_a_song_names_it_for_the_match() {
+        let track = |id: &str| Track { id: id.into(), ..Track::default() };
+        let t = track("abc123");
+        assert_eq!(picked_track(&Action::Play(vec![track("x"), t.clone()], 1)).unwrap().id, "abc123");
+        assert_eq!(picked_track(&Action::PlayFound(vec![t.clone()], 0)).unwrap().id, "abc123");
+        // No one song: a radio, Shuffle, a whole album, a card opened, a page, no song.
+        assert_eq!(picked_track(&Action::Radio(t.clone())), None);
+        assert_eq!(picked_track(&Action::Play(vec![], 0)), None);
+        assert_eq!(picked_track(&Action::Shuffle(vec![t.clone()])), None);
+        assert_eq!(picked_track(&Action::PlayCollection(Target::Album("MPRE123".into()), false)), None);
+        assert_eq!(picked_track(&Action::Open(Target::Song(t))), None);
+        assert_eq!(picked_track(&Action::Go(Page::Transfer)), None);
+    }
+}
+
+#[cfg(test)]
+mod pinned_device_tests {
+    use super::*;
+
+    #[test]
+    fn the_switch_lands_on_the_pin_not_playing() {
+        use crate::destination::Destination;
+        let card = |id: &str| (Destination::Local(Some(id.to_owned())), id.to_owned());
+        let (a, b) = (card("a"), card("b"));
+        // Playing through A: to B. Playing through B, or the system's default: to A.
+        assert_eq!(next_pin(&Destination::Local(Some("a".into())), Some(a.clone()), Some(b.clone())).map(|(d, _)| d), Some(Destination::Local(Some("b".into()))));
+        assert_eq!(next_pin(&Destination::Local(Some("b".into())), Some(a.clone()), Some(b.clone())).map(|(d, _)| d), Some(Destination::Local(Some("a".into()))));
+        assert_eq!(next_pin(&Destination::Local(None), Some(a.clone()), Some(b.clone())).map(|(d, _)| d), Some(Destination::Local(Some("a".into()))));
+        // One pin or none: nowhere to go.
+        assert_eq!(next_pin(&Destination::Local(None), Some(a.clone()), None), None);
+        assert_eq!(next_pin(&Destination::Local(None), None, None), None);
+        // The same card pinned twice, as saved by hand: nowhere to go either.
+        assert_eq!(next_pin(&Destination::Local(Some("a".into())), Some(a.clone()), Some(a.clone())), None);
+        assert_eq!(next_pin(&Destination::Local(None), Some(a.clone()), Some((a.0.clone(), "other name".into()))), None);
     }
 }

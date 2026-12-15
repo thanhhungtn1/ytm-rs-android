@@ -14,6 +14,9 @@ use crate::model::Track;
 use super::queue::{Entry, QueueFill};
 use super::{App, PlayingAs, Repeat, Session, Sleep, StagedNext, VideoChoice, jam, lyric_prefs, widgets};
 
+/// How long a SponsorBlock skip takes to show in the position: no second one meanwhile.
+const SKIP_SETTLE: Duration = Duration::from_millis(1500);
+
 enum Start {
     Usual,
     Swap,
@@ -54,6 +57,53 @@ pub(super) fn shows_video_switch(songs_only: bool, choice: Option<bool>, has_vid
     has_video || choice.is_some() || playing_as || (!songs_only && song_video_found)
 }
 
+/// The id to ask SponsorBlock about and skip in: what plays (a song version's segments
+/// are its own), only while that's a video. Album audio has nothing to skip, and a
+/// segment marked on its id cuts into the song (#1016): a music video played as its song
+/// version is album audio too. While a music video's song version is still being looked
+/// up (`song_lookup`), what plays isn't known yet: nothing until it is.
+fn segments_for(sponsorblock: bool, song_lookup: bool, playing: Option<&Track>) -> Option<&str> {
+    playing.filter(|t| sponsorblock && !song_lookup && t.has_video()).map(|t| t.id.as_str())
+}
+
+fn needs_extras(lyrics: &Lyrics, target: &str, romanize: bool, translate: bool) -> bool {
+    lyrics.lines.iter().any(|x| {
+        !x.instrumental
+            && !x.text.trim().is_empty()
+            && ((romanize && x.romanization.is_none() && crate::translate::non_latin(&x.text))
+                || (translate && lyric_prefs::shipped_translation(x, target).is_none()))
+    })
+}
+
+/// What's in hand, or not needed, for the shown lyrics' romanization and translation, so
+/// each is asked for once.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ExtrasAsked {
+    /// Video ID, source key and target language.
+    lyrics: (String, String, String),
+    roman: bool,
+    translate: bool,
+}
+
+/// One check of the extras for `lyrics`, with romanization and translation shown or not.
+/// `None`: what's settled already covers them. Otherwise what's settled after this check,
+/// and whether to send a request; `needs` says whether any line is missing one. A request
+/// always brings romanization, and its answer replaces the extras in hand.
+fn plan_extras(asked: Option<&ExtrasAsked>, lyrics: (String, String, String), roman: bool, translate: bool, needs: impl FnOnce() -> bool) -> Option<(ExtrasAsked, bool)> {
+    let kept = asked.filter(|a| a.lyrics == lyrics);
+    // Translations in hand while they're off are just not shown.
+    if kept.is_some_and(|a| (a.roman || !roman) && (a.translate || !translate)) {
+        return None;
+    }
+    let send = needs();
+    let settled = ExtrasAsked {
+        roman: send || roman || kept.is_some_and(|a| a.roman),
+        translate: translate || (!send && kept.is_some_and(|a| a.translate)),
+        lyrics,
+    };
+    Some((settled, send))
+}
+
 impl App {
     pub fn current(&self) -> Option<&Track> {
         self.queue.current()
@@ -82,26 +132,25 @@ impl App {
         let Some(l) = self.lyric_choice() else { return };
         let Some((id, _)) = &self.lyrics else { return };
         let target = self.lyric_prefs.target.clone();
-        let want = (id.clone(), l.provider.key().to_owned(), target.clone());
-        if self.extras_asked.as_ref() == Some(&want) {
+        let translate = self.show_trans && !self.lyric_prefs.skips_translation(l.language.as_deref());
+        let lyrics = (id.clone(), l.provider.key().to_owned(), target.clone());
+        let Some((asked, send)) = plan_extras(self.extras_asked.as_ref(), lyrics, self.show_roman, translate, || needs_extras(l, &target, self.show_roman, translate)) else {
             return;
-        }
-        let needs = l.lines.iter().any(|x| {
-            !x.instrumental
-                && !x.text.trim().is_empty()
-                && ((self.show_roman && x.romanization.is_none() && crate::translate::non_latin(&x.text))
-                    || (self.show_trans && lyric_prefs::shipped_translation(x, &target).is_none()))
-        });
-        let req = needs.then(|| Req::LyricsExtras {
+        };
+        let generation = self.lyrics_extras_gen + 1;
+        let req = send.then(|| Req::LyricsExtras {
             video_id: id.clone(),
             source: l.provider.key().to_owned(),
             lines: l.lines.iter().map(|x| if x.instrumental { String::new() } else { x.text.clone() }).collect(),
             lang: l.language.clone(),
             target,
-            generation: self.lyrics_extras_gen,
+            translate,
+            generation,
         });
-        self.extras_asked = Some(want);
+        self.extras_asked = Some(asked);
         if let Some(r) = req {
+            // An answer still on its way was asked for with other choices; this one replaces it.
+            self.lyrics_extras_gen = generation;
             self.backend.request(r);
         }
     }
@@ -209,6 +258,19 @@ impl App {
 
     pub(super) fn playing(&self) -> bool {
         self.audio.status.playing.load(Ordering::Relaxed)
+    }
+
+    /// Ask for the album of the song starting when its listing named none: a card's text
+    /// doesn't (Home's Listen again), and the media controls, Discord, scrobbles and the
+    /// animated cover all go by it. Once a play; not a video, which has no album.
+    pub(super) fn ask_album(&mut self) {
+        let Some(t) = self.current().filter(|t| t.album.is_none() && !t.has_video()) else { return };
+        if self.album_asked.as_deref() == Some(t.id.as_str()) {
+            return;
+        }
+        let id = t.id.clone();
+        self.album_asked = Some(id.clone());
+        self.backend.request(Req::SongAlbum(id));
     }
 
     /// Fetch the current song's art for the background and accent.
@@ -474,7 +536,7 @@ impl App {
         self.set_sleep(None);
         // At the end of what has come of a playlist still loading, `advance` marks the queue
         // to play on when the rest arrives: not while asleep, so this song waits instead.
-        if !self.repeats_one() && !self.queue.advance() {
+        if !self.repeats_one() && !self.advance_skipping_hidden() {
             self.queue.started();
         }
         self.playing_as = None;
@@ -695,8 +757,9 @@ impl App {
         let shown = carried.clone().unwrap_or_else(|| track.clone());
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
-        // on); going back or picking a song cuts over.
-        self.audio.send(if self.handoff && from.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
+        // on); going back or picking a song cuts over. A jam's guest starts the next
+        // song where the host is in it, a little past its start.
+        self.audio.send(if self.handoff && (from.is_zero() || self.jam.guest()) { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
         self.seek_drag = None;
@@ -704,6 +767,7 @@ impl App {
         // A kept row uses the current preference even when its play starts partway in.
         let song_of = if carried.is_none() && (at.is_zero() || swap || kept) { self.song_of_current(&track) } else { None };
         self.playing_as = carried.clone().map(|song| PlayingAs { generation: self.generation, listed: track.id.clone(), song });
+        self.song_lookup = song_of.is_some().then_some(self.generation);
         self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at: from, report, song_of, song: carried.map(Box::new) });
         self.show_in_media(&shown);
         if let Some(m) = &mut self.media {
@@ -711,6 +775,7 @@ impl App {
         }
         // Background art follows the track; lyrics and segments, what plays.
         self.request_art();
+        self.ask_album();
         self.refresh_lyrics(shown);
         self.top_up();
         if let Some(at) = resumed {
@@ -876,18 +941,9 @@ impl App {
         self.gen_counter
     }
 
-    /// What track gapless handoff should stage after the current song. Returns `None` at
-    /// the end of a playlist still loading (`queue.fill.is_some()`), where `Queue::advance`
-    /// waits for more tracks instead of wrapping on Repeat All.
+    /// What track gapless handoff should stage after the current song (`Queue::gapless_next`).
     fn gapless_next(&self, repeat_one: bool) -> Option<&Track> {
-        let track = if repeat_one {
-            self.current()
-        } else if self.queue.fill.is_some() && self.queue.at_end() {
-            None
-        } else {
-            self.queue.upcoming()
-        }?;
-        (!(self.hide_explicit && track.explicit)).then_some(track)
+        self.queue.gapless_next(repeat_one, &self.hidden_tracks)
     }
 
     /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
@@ -971,6 +1027,8 @@ impl App {
             }
             return;
         };
+        // The staged song is never a hidden one (`gapless_next`, `sync_staged`): the queue
+        // steps onto what the audio now plays.
         if !staged.repeat_one && !self.queue.advance() {
             self.stop_untracked_gapless();
             return;
@@ -1010,6 +1068,7 @@ impl App {
             m.start(Duration::ZERO);
         }
         self.request_art();
+        self.ask_album();
         self.refresh_lyrics(shown);
         self.top_up();
         self.prefetch_next();
@@ -1024,10 +1083,32 @@ impl App {
         hidden
     }
 
-    /// Repeat One replays the song, unless it's an explicit one left to finish when those
-    /// were hidden.
+    /// Repeat One replays the song, unless it's hidden, or an explicit one left to finish
+    /// when those were hidden.
     pub(super) fn repeats_one(&self) -> bool {
-        self.queue.repeat == Repeat::One && !self.current().is_some_and(|t| self.hide_explicit && t.explicit)
+        self.queue.repeats_one(&self.hidden_tracks)
+    }
+
+    /// Speakers are looked for while they may be wanted: the music plays on them (or
+    /// reconnects to them), or the "Play on" menu was up a moment ago. Otherwise the mDNS
+    /// listener stops: it wakes for every device announcing itself on the network, all day.
+    pub(super) fn sync_speaker_search(&mut self, ctx: &egui::Context) {
+        // Long enough that the menu opened again soon still has its speakers listed.
+        const KEEP: Duration = Duration::from_secs(30);
+        // Played on, they're kept looked for (the audio thread started it), and a while
+        // after the music comes back here.
+        if self.destination.is_remote() {
+            self.speakers_wanted = Some(std::time::Instant::now());
+            return;
+        }
+        let Some(at) = self.speakers_wanted else { return };
+        let left = KEEP.saturating_sub(at.elapsed());
+        if left.is_zero() {
+            crate::destination::stop_looking();
+            self.speakers_wanted = None;
+        } else {
+            ctx.request_repaint_after(left);
+        }
     }
 
     /// Applies Settings › Playback › Find speakers on your network: on, speakers are looked
@@ -1038,6 +1119,7 @@ impl App {
         destination::set_allowed(self.local_network);
         if self.local_network {
             destination::discover();
+            self.speakers_wanted = Some(std::time::Instant::now());
         } else if self.destination.is_remote() {
             self.destination = Destination::default();
             self.destination_name.clear();
@@ -1061,6 +1143,36 @@ impl App {
         if self.logged_in {
             self.backend.request(Req::Library);
         }
+    }
+
+    /// Settings › Music videos › Show music videos on Home: re-fetch Home with or without
+    /// music videos, and strip any already shown when turned off.
+    pub(super) fn set_home_videos(&mut self) {
+        // Its next page would be the old feed's: the new Home brings its own.
+        if let Some(h) = &mut self.home {
+            h.continuation = None;
+        }
+        if !self.home_videos
+            && let Some(h) = &mut self.home
+        {
+            for s in &mut h.shelves {
+                match &mut s.kind {
+                    crate::model::ShelfKind::Cards(cards) => {
+                        cards.retain(|c| !matches!(&c.target, crate::model::Target::Song(t) if t.has_video()));
+                    }
+                    crate::model::ShelfKind::Songs { tracks, .. } => {
+                        tracks.retain(|t| !t.has_video());
+                    }
+                }
+            }
+            h.shelves.retain(|s| match &s.kind {
+                crate::model::ShelfKind::Cards(cards) => !cards.is_empty(),
+                crate::model::ShelfKind::Songs { tracks, .. } => !tracks.is_empty(),
+            });
+        }
+        super::HomeCache::store(self.backend.data_dir(), None);
+        self.home_mood = false;
+        self.request_home(None);
     }
 
     /// Settings › Song info: what's on screen is asked for again in the new language.
@@ -1088,25 +1200,34 @@ impl App {
         self.backend.set_hide_explicit(self.hide_explicit, self.restricted_mode);
     }
 
-    /// Ask SponsorBlock about the playing song, when that's switched on.
+    /// This play's music video is still being looked up as a song.
+    fn song_lookup(&self) -> bool {
+        self.song_lookup == Some(self.generation)
+    }
+
+    /// Ask SponsorBlock about the playing video, when that's switched on.
     pub(super) fn request_segments(&mut self) {
         if !self.sponsorblock || self.segments.is_some() {
             return;
         }
-        // What plays: a song version's segments are its own.
-        let Some(video_id) = self.playing_id().map(str::to_owned) else { return };
+        let Some(video_id) = segments_for(self.sponsorblock, self.song_lookup(), self.playing_track()).map(str::to_owned) else { return };
         self.backend.request(Req::Segments { video_id });
     }
 
     /// Jump over a SponsorBlock segment once playback is inside it; one that runs to the
     /// end finishes the song. A guest in a jam follows the host, who does the skipping.
-    pub(super) fn skip_segments(&mut self, ctx: &egui::Context, now: f64) {
+    pub(super) fn skip_segments(&mut self, ctx: &egui::Context) {
         if !self.sponsorblock || self.jam.guest() || self.resume_at.is_some() || self.buffering || !self.playing() {
             return;
         }
         let Some((id, segs)) = &self.segments else { return };
-        // A seek takes a moment to show in the position: don't send it twice.
-        if self.playing_id() != Some(id.as_str()) || now - self.segment_skipped < 1.5 {
+        if segments_for(self.sponsorblock, self.song_lookup(), self.playing_track()) != Some(id.as_str()) {
+            return;
+        }
+        // A seek takes a moment to show in the position: don't send it twice, but look again
+        // once it has (nothing else may wake it, hidden).
+        if let Some(left) = super::ab_loop::wait_left(self.segment_skipped, SKIP_SETTLE, std::time::Instant::now()) {
+            ctx.request_repaint_after(left);
             return;
         }
         // The stream's own length: the song row's can be another cut's (the song's,
@@ -1117,13 +1238,15 @@ impl App {
         let from = self.ab_stretch().map(|(start, _)| start);
         let mut segs = segs.iter().filter(|s| s.fits(duration) && !from.is_some_and(|a| a >= s.start && a < s.end));
         let Some(seg) = segs.clone().find(|s| pos >= s.start && pos < s.end - 0.3).copied() else {
-            // Wake up for the next one even when nothing else repaints.
+            // Wake up for the next one even when nothing else repaints. The position moves
+            // at the song's speed, the clock in real time.
             if let Some(next) = segs.find(|s| s.start > pos) {
-                ctx.request_repaint_after(Duration::from_secs_f64(next.start - pos + 0.05));
+                let speed = (self.audio.status.speed() as f64).max(0.1);
+                ctx.request_repaint_after(Duration::from_secs_f64((next.start - pos) / speed + 0.05));
             }
             return;
         };
-        self.segment_skipped = now;
+        self.segment_skipped = Some(std::time::Instant::now());
         log::info!("sponsorblock: skipping {:.1}–{:.1} s", seg.start, seg.end);
         match self.ab_stretch() {
             // With A-B repeat, a skip to its end or past goes back to its start, as reaching
@@ -1149,11 +1272,16 @@ impl App {
         }
     }
 
+    /// Advance the queue past hidden songs (`Queue::advance_past`).
+    fn advance_skipping_hidden(&mut self) -> bool {
+        self.queue.advance_past(&self.hidden_tracks)
+    }
+
     pub(super) fn next(&mut self) {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Skip);
         }
-        if !self.queue.advance() {
+        if !self.advance_skipping_hidden() {
             return;
         }
         let ending = self.handoff;
@@ -1197,7 +1325,7 @@ impl App {
             self.seek_to(Duration::ZERO);
             return;
         }
-        if self.queue.back() {
+        if self.queue.back_past(&self.hidden_tracks) {
             self.play_current();
         }
     }
@@ -1260,7 +1388,124 @@ fn shifted(at: Duration, ms: i64) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{as_song_version, has_song_version, has_stand_in, shows_video_switch, video_on};
+    use super::{as_song_version, has_song_version, has_stand_in, segments_for, shows_video_switch, video_on};
+    use crate::model::Track;
+
+    fn track(id: &str, music_video: bool, video: bool) -> Track {
+        Track { id: id.to_owned(), music_video, video, ..Track::default() }
+    }
+
+    #[test]
+    fn sponsorblock_skips_only_in_a_video() {
+        // An album song: its audio, nothing to skip (#1016's "RPG", a song from "Tree").
+        let album_song = track("album-song", false, false);
+        assert_eq!(segments_for(true, false, Some(&album_song)), None);
+        // A song listed for a liked video plays the song's audio too.
+        let liked = Track { stands_for: Some("liked-video".into()), ..album_song.clone() };
+        assert_eq!(segments_for(true, false, Some(&liked)), None);
+        // A music video with "Play songs, not music videos": its song version plays, which
+        // is album audio.
+        let video = track("music-video", true, true);
+        let song_version = track("song-version", false, false);
+        assert_eq!(segments_for(true, false, Some(&song_version)), None);
+        // The music video itself, as a video.
+        assert_eq!(segments_for(true, false, Some(&video)), Some("music-video"));
+        // Saved before `video` was, a music video only says `music_video`.
+        assert_eq!(segments_for(true, false, Some(&track("old-music-video", true, false))), Some("old-music-video"));
+        // A song switched to Video: its music video plays in its place.
+        let switched = track("song-music-video", true, true);
+        assert_eq!(segments_for(true, false, Some(&switched)), Some("song-music-video"));
+        // Any other video (a live performance, a channel's own upload).
+        assert_eq!(segments_for(true, false, Some(&track("live", false, true))), Some("live"));
+        // Switched off, or nothing playing: none.
+        assert_eq!(segments_for(false, false, Some(&video)), None);
+        assert_eq!(segments_for(true, false, None), None);
+    }
+
+    #[test]
+    fn sponsorblock_waits_for_the_song_lookup() {
+        // "Play songs, not music videos": while the music video's song version is looked
+        // up, it isn't known what plays, so SponsorBlock isn't asked yet (#1016).
+        let video = track("music-video", true, true);
+        assert_eq!(segments_for(true, true, Some(&video)), None);
+        // No song version found: the video plays, and is asked about.
+        assert_eq!(segments_for(true, false, Some(&video)), Some("music-video"));
+        // Found: album audio plays, with nothing to ask about.
+        assert_eq!(segments_for(true, false, Some(&track("song-version", false, false))), None);
+    }
+
+    /// Frame by frame, which checks ask for extras: `None` is no check at all, `Some(sent)`
+    /// a check that sent a request or found nothing missing.
+    #[test]
+    fn extras_are_asked_for_once_per_choice_that_needs_them() {
+        use super::{ExtrasAsked, needs_extras, plan_extras};
+        use crate::lyrics::{Line, Lyrics, Provider, Sync};
+        // Japanese, so romanizable, with no translation shipped.
+        let lyrics = Lyrics {
+            lines: vec![Line { text: "朝".into(), ..Default::default() }],
+            sync: Sync::Line, provider: Provider::BLyricsSynced, language: Some("ja".into()), songwriters: vec![], unison: None,
+        };
+        let key = |id: &str| (id.to_owned(), "blyrics".to_owned(), "en".to_owned());
+        let frame = |asked: &mut Option<ExtrasAsked>, id: &str, roman: bool, translate: bool| {
+            let (settled, sent) = plan_extras(asked.as_ref(), key(id), roman, translate, || needs_extras(&lyrics, "en", roman, translate))?;
+            *asked = Some(settled);
+            Some(sent)
+        };
+
+        // Translation skipped for this language, romanization off: nothing to ask for.
+        let mut asked = None;
+        assert_eq!(frame(&mut asked, "a", false, false), Some(false));
+        assert_eq!(frame(&mut asked, "a", false, false), None);
+        // Romanization switched on later still gets asked for, once.
+        assert_eq!(frame(&mut asked, "a", true, false), Some(true));
+        assert_eq!(frame(&mut asked, "a", true, false), None);
+        // Off and on again: it's in hand, nothing more is asked.
+        assert_eq!(frame(&mut asked, "a", false, false), None);
+        assert_eq!(frame(&mut asked, "a", true, false), None);
+        // Translation on: that's new, so asked for, and the answer has both.
+        assert_eq!(frame(&mut asked, "a", true, true), Some(true));
+        assert_eq!(frame(&mut asked, "a", false, true), None);
+        assert_eq!(frame(&mut asked, "a", true, true), None);
+        // Translation off keeps what's in hand rather than asking again.
+        assert_eq!(frame(&mut asked, "a", true, false), None);
+
+        // A translation request brings romanization along, so turning it on asks nothing.
+        let mut asked = None;
+        assert_eq!(frame(&mut asked, "a", false, true), Some(true));
+        assert_eq!(frame(&mut asked, "a", true, true), None);
+
+        // Other lyrics are checked afresh.
+        assert_eq!(frame(&mut asked, "b", true, true), Some(true));
+
+        // With nothing missing (romanization shipped), romanization on asks nothing either.
+        let mut shipped = lyrics.clone();
+        shipped.lines[0].romanization = Some("asa".into());
+        let mut asked = None;
+        let check = |asked: &mut Option<ExtrasAsked>, roman: bool| {
+            let (settled, sent) = plan_extras(asked.as_ref(), key("a"), roman, false, || needs_extras(&shipped, "en", roman, false))?;
+            *asked = Some(settled);
+            Some(sent)
+        };
+        assert_eq!(check(&mut asked, true), Some(false));
+        assert_eq!(check(&mut asked, false), None);
+        assert_eq!(check(&mut asked, true), None);
+    }
+
+    #[test]
+    fn skipping_translation_only_requests_missing_romanization() {
+        use crate::lyrics::{Line, Lyrics, Provider, Sync};
+        let mut lyrics = Lyrics {
+            lines: vec![Line { text: "Bună dimineața".into(), ..Default::default() }],
+            sync: Sync::Line, provider: Provider::BLyricsSynced, language: Some("ro".into()), songwriters: vec![], unison: None,
+        };
+        assert!(super::needs_extras(&lyrics, "en", true, true));
+        assert!(!super::needs_extras(&lyrics, "en", true, false));
+        lyrics.language = Some("ja".into());
+        lyrics.lines[0].text = "朝".into();
+        assert!(super::needs_extras(&lyrics, "en", true, false));
+        lyrics.lines[0].romanization = Some("asa".into());
+        assert!(!super::needs_extras(&lyrics, "en", true, false));
+    }
 
     /// "Songs only", as Now playing works it out: songs, not videos, with no liked video
     /// behind.
