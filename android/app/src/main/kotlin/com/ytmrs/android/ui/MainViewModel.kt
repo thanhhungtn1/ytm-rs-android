@@ -10,6 +10,8 @@ import com.ytmrs.android.core.YtmRepository
 import com.ytmrs.android.media.DownloadsStore
 import com.ytmrs.android.media.PlayerController
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.updater.AppUpdater
+import com.ytmrs.android.updater.UpdateState
 import com.ytmrs.android.voice.RecognizeCaptureUnavailableException
 import com.ytmrs.android.voice.RecognizeSongCapture
 import kotlinx.coroutines.CancellationException
@@ -196,6 +198,13 @@ data class UiState(
     val commentsItems: List<com.ytmrs.android.ui.components.CommentNodeUi> = emptyList(),
     val commentsNextToken: String? = null,
     val commentsCreateParams: String? = null,
+    // ---- in-app updates ----
+    /** versionName of the installed app, from PackageManager. */
+    val appVersion: String = "",
+    val updateState: UpdateState = UpdateState.Idle,
+    /** Release notes for the version [updateState] is about, when fetched. */
+    val updateNotes: String? = null,
+    val autoUpdate: Boolean = true,
 ) {
     val currentRoute: AppRoute get() = routeStack.lastOrNull() ?: AppRoute.Home
     val canGoBack: Boolean get() = routeStack.size > 1
@@ -204,6 +213,7 @@ data class UiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     val repository = YtmRepository.get(application)
     val player = PlayerController.get(application)
+    val updater = AppUpdater.get(application)
 
     private val _ui = MutableStateFlow(
         UiState(
@@ -277,6 +287,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             listenBrainzToken = repository.sessionStore.getListenBrainzToken(),
             downloadsOnMobileData = repository.sessionStore.getDownloadsOnMobileData(),
             currentChannelPageId = repository.sessionStore.getChannelPageId(),
+            appVersion = updater.currentVersion,
+            autoUpdate = repository.sessionStore.getAutoUpdate(),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -307,6 +319,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .map { it.downloadedVersion }
                 .distinctUntilChanged()
                 .collect { refreshDownloads() }
+        }
+        viewModelScope.launch {
+            updater.state.collect { state -> _ui.update { it.copy(updateState = state) } }
+        }
+        viewModelScope.launch {
+            updater.notes.collect { notes -> _ui.update { it.copy(updateNotes = notes) } }
+        }
+        viewModelScope.launch {
+            // Automatic update checks: shortly after launch, then every six
+            // hours while the app runs, as on the desktop.
+            delay(8_000L)
+            while (true) {
+                if (_ui.value.autoUpdate) updater.check()
+                delay(6L * 60L * 60L * 1000L)
+            }
         }
     }
 
@@ -962,6 +989,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDownloadsOnMobileData(on: Boolean) {
         repository.sessionStore.setDownloadsOnMobileData(on)
         _ui.update { it.copy(downloadsOnMobileData = on) }
+    }
+
+    // ---- in-app updates ----
+
+    /** Check GitHub for a newer release and download it (desktop behavior). */
+    fun checkForUpdate() = updater.check()
+
+    /** Install the downloaded update; Android asks for confirmation. */
+    fun installUpdate() = updater.install()
+
+    fun setAutoUpdate(on: Boolean) {
+        repository.sessionStore.setAutoUpdate(on)
+        _ui.update { it.copy(autoUpdate = on) }
+        if (on) updater.check()
     }
 
     // ---- library extras: podcasts & uploads ----

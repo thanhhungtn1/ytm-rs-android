@@ -105,6 +105,10 @@ import com.ytmrs.android.ui.theme.LyricsFontChoices
 import com.ytmrs.android.ui.theme.SpinningSpeedChoices
 import com.ytmrs.android.ui.theme.YtmTokens
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import com.ytmrs.android.updater.UpdateState
+import com.ytmrs.android.updater.updateNotesVersion
+import com.ytmrs.android.updater.updateStatusText
 import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
 import com.ytmrs.android.voice.VoiceLanguageOption
@@ -2791,6 +2795,62 @@ private fun SettingsScreenBody(
                     checked = ui.downloadsOnMobileData,
                     accent = accent,
                     onCheckedChange = vm::setDownloadsOnMobileData,
+                )
+            }
+        }
+
+        item {
+            SettingsCard {
+                Text(text = "Updates", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = updateStatusText(ui.updateState, ui.appVersion),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = YtmTokens.TextDim,
+                )
+                val downloading = ui.updateState as? UpdateState.Downloading
+                if (downloading != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { downloading.percent / 100f },
+                        color = accent,
+                        trackColor = Color.White.copy(alpha = 0.18f),
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                    )
+                }
+                val notes = ui.updateNotes
+                val notesVersion = updateNotesVersion(ui.updateState, ui.appVersion)
+                if (!notes.isNullOrBlank() && notesVersion != ui.appVersion) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(text = "What's new in $notesVersion", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = notes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtmTokens.TextFaint,
+                        maxLines = 12,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                when (ui.updateState) {
+                    is UpdateState.Ready, is UpdateState.NeedsPermission -> Button(
+                        onClick = vm::installUpdate,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                    ) {
+                        Text("Install update")
+                    }
+                    is UpdateState.Checking, is UpdateState.Downloading, is UpdateState.Installing -> {}
+                    else -> OutlinedButton(onClick = vm::checkForUpdate) {
+                        Text("Check for updates")
+                    }
+                }
+                SettingsToggleRow(
+                    title = "Check for updates automatically",
+                    subtitle = "Checks GitHub shortly after launch and every six hours",
+                    checked = ui.autoUpdate,
+                    accent = accent,
+                    onCheckedChange = vm::setAutoUpdate,
                 )
             }
         }

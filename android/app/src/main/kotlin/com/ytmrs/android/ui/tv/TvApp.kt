@@ -154,6 +154,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import com.ytmrs.android.updater.UpdateState
+import com.ytmrs.android.updater.updateNotesVersion
+import com.ytmrs.android.updater.updateStatusText
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -3442,6 +3445,56 @@ private fun TvSettingsBody(
             vm.showToast("Cache cleared")
             cacheLabel = "Cache: cleared"
         }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Updates", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        Text(updateStatusText(ui.updateState, ui.appVersion), color = YtmTokens.TextDim)
+        val updateDownloading = ui.updateState as? UpdateState.Downloading
+        if (updateDownloading != null) {
+            LinearProgressIndicator(
+                progress = { updateDownloading.percent / 100f },
+                color = accent,
+                trackColor = Color.White.copy(alpha = 0.18f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 480.dp)
+                    .height(6.dp),
+            )
+        }
+        val updateNotes = ui.updateNotes
+        val updateNotesFor = updateNotesVersion(ui.updateState, ui.appVersion)
+        if (!updateNotes.isNullOrBlank() && updateNotesFor != ui.appVersion) {
+            Text("What's new in $updateNotesFor", color = YtmTokens.Text)
+            Text(
+                text = updateNotes,
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+                maxLines = 8,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when (ui.updateState) {
+            is UpdateState.Ready, is UpdateState.NeedsPermission -> TvActionPill(
+                label = "Install update",
+                icon = null,
+                accent = accent,
+                selected = true,
+                memoryKey = "settings:install-update",
+            ) { vm.installUpdate() }
+            is UpdateState.Checking, is UpdateState.Downloading, is UpdateState.Installing -> {}
+            else -> TvActionPill(
+                label = "Check for updates",
+                icon = null,
+                accent = accent,
+                memoryKey = "settings:check-updates",
+            ) { vm.checkForUpdate() }
+        }
+        TvTogglePill(
+            "Check for updates automatically",
+            ui.autoUpdate,
+            accent,
+            "settings:auto-update",
+        ) { vm.setAutoUpdate(!ui.autoUpdate) }
 
         ui.coreInfo?.let { info ->
             Spacer(Modifier.height(8.dp))

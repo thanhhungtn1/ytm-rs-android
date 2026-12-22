@@ -176,6 +176,8 @@ class SessionStore(context: Context) {
     fun setListenBrainzToken(v: String) = prefs.edit().putString(KEY_LISTENBRAINZ_TOKEN, v).apply()
     fun getDownloadsOnMobileData(): Boolean = prefs.getBoolean(KEY_DOWNLOADS_MOBILE, false)
     fun setDownloadsOnMobileData(v: Boolean) = prefs.edit().putBoolean(KEY_DOWNLOADS_MOBILE, v).apply()
+    fun getAutoUpdate(): Boolean = prefs.getBoolean(KEY_AUTO_UPDATE, true)
+    fun setAutoUpdate(v: Boolean) = prefs.edit().putBoolean(KEY_AUTO_UPDATE, v).apply()
 
     fun getChannelPageId(): String? =
         prefs.getString(KEY_CHANNEL_PAGE_ID, null)?.trim()?.takeIf { it.isNotEmpty() }
@@ -346,6 +348,7 @@ class SessionStore(context: Context) {
         const val KEY_PROXY_URL = "proxy_url"
         const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
         const val KEY_DOWNLOADS_MOBILE = "downloads_on_mobile_data"
+        const val KEY_AUTO_UPDATE = "auto_update"
         const val KEY_RESUME_SNAPSHOT = "resume_snapshot"
         const val KEY_CHANNEL_PAGE_ID = "channel_page_id"
         const val KEY_RECENT_SEARCHES = "recent_searches"
