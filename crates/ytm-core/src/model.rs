@@ -116,13 +116,18 @@ pub fn ytimg_max(url: &str) -> Option<String> {
 /// Ask Google's image CDN for a specific size (`=w226-h226…` / `=s120` suffixes), so
 /// thumbnails are sharp at the size drawn without downloading huge originals.
 pub fn sized(url: &str, px: u32) -> String {
+    sized_for(url, px, false)
+}
+
+/// [`sized`], omitting `-p` square cropping when `wide` so landscape images on Google's
+/// host keep their aspect ratio instead of being returned cropped square.
+pub fn sized_for(url: &str, px: u32, wide: bool) -> String {
     if (url.contains("googleusercontent.com") || url.contains("ggpht.com"))
         && let Some(i) = url.rfind('=')
     {
         // A square one that asked to be cropped to fill (`-p`, `-c`; artist photos are
-        // often portrait) keeps that, or it comes back its own shape and is drawn
-        // stretched into the square.
-        let crop = square_crop(&url[i + 1..]);
+        // often portrait) keeps that unless a widescreen card wants the original frame.
+        let crop = !wide && square_crop(&url[i + 1..]);
         return format!("{}=w{px}-h{px}{}-l90-rj", &url[..i], if crop { "-p" } else { "" });
     }
     url.to_owned()
@@ -199,7 +204,13 @@ pub enum ShelfKind {
     /// Square/round cards in one horizontal row.
     Cards(Vec<Card>),
     /// Song rows laid out in columns of `rows` (Quick picks).
-    Songs { tracks: Vec<Track>, rows: usize },
+    Songs {
+        tracks: Vec<Track>,
+        rows: usize,
+        /// Podcast episodes (Home › Podcasts), which don't queue together as Play all.
+        #[serde(default)]
+        episodes: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -235,7 +246,7 @@ mod quick_picks_tests {
     use super::{quick_picks, Shelf, ShelfKind};
 
     fn shelf(title: &str, songs: bool) -> Shelf {
-        let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4 } } else { ShelfKind::Cards(vec![]) };
+        let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4, episodes: false } } else { ShelfKind::Cards(vec![]) };
         Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, speed_dial: false, kind }
     }
 

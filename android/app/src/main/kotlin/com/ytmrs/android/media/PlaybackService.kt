@@ -640,6 +640,7 @@ class PlaybackService : MediaLibraryService() {
             .setUri(stream.url)
             .apply {
                 if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+                else if (stream.isDash) setMimeType(MimeTypes.APPLICATION_MPD)
             }
             .build()
     }
@@ -811,6 +812,7 @@ class PlaybackService : MediaLibraryService() {
                         .setUri(stream.url)
                         .apply {
                             if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+                            else if (stream.isDash) setMimeType(MimeTypes.APPLICATION_MPD)
                         }
                         .build()
                 }

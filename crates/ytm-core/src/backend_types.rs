@@ -25,6 +25,7 @@ pub struct Collection {
     pub count: Option<u64>,
     pub owned: bool,
     pub sorts: Vec<PlaylistSort>,
+    pub suggestions_token: Option<String>,
 }
 
 impl Collection {
@@ -141,6 +142,7 @@ pub struct ArtistPage {
     pub releases: Vec<ArtistReleaseShelf>,
     pub videos: Vec<Card>,
     pub library: Vec<Card>,
+    pub library_list: Option<String>,
     pub playlists: Vec<Card>,
     pub similar: Vec<Card>,
 }

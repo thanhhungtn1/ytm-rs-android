@@ -103,6 +103,9 @@ class DownloadsStore(context: Context) {
     fun contains(videoId: String): Boolean =
         loadEntries().any { it.optString("id") == videoId }
 
+    fun findTrack(videoId: String): FfiTrack? =
+        loadEntries().firstOrNull { it.optString("id") == videoId }?.let { trackFromJson(it) }
+
     fun put(track: FfiTrack, completed: Boolean) {
         val entries = loadEntries().filterNot { it.optString("id") == track.id }.toMutableList()
         val entry = trackToJson(track)
@@ -161,8 +164,18 @@ object Downloads {
             .setReadTimeoutMs(15_000)
         return ResolvingDataSource.Factory(DefaultDataSource.Factory(appContext, httpFactory)) { dataSpec: DataSpec ->
             val videoId = dataSpec.key ?: throw IOException("download without a cache key")
+            val repo = YtmRepository.get(appContext)
             val stream = runBlocking {
-                YtmRepository.get(appContext).resolveStream(videoId).getOrThrow()
+                val track = if (repo.sessionStore.getDownloadFromSources()) {
+                    DownloadsStore.get(appContext).findTrack(videoId)
+                } else {
+                    null
+                }
+                if (track != null) {
+                    repo.resolveStreamForTrack(track, forDownload = true).getOrThrow()
+                } else {
+                    repo.resolveStream(videoId).getOrThrow()
+                }
             }
             dataSpec.buildUpon()
                 .setUri(stream.url)
@@ -276,6 +289,9 @@ internal fun downloadedPlaceholderStream(track: FfiTrack): uniffi.ytm_android_ff
         url = "https://ytm.invalid/${track.id}",
         userAgent = "",
         isHls = false,
+        isDash = false,
         durationMs = (track.durationSecs ?: 0u).toULong() * 1000uL,
         loudnessDb = null,
+        formatLabel = "Downloaded",
+        sourceName = null,
     )

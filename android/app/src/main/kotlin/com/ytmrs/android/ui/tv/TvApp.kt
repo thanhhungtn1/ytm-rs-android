@@ -2662,6 +2662,58 @@ private fun TvCollectionBody(
                 },
             )
         }
+        if (col.owned && !col.isAlbum && (ui.playlistSuggestions.isNotEmpty() || ui.playlistSuggestionsLoading || !col.suggestionsToken.isNullOrBlank())) {
+            item(key = "tv-suggestions-header") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                ) {
+                    Text(
+                        text = "Suggested songs",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = YtmTokens.Text,
+                    )
+                    TvActionPill(
+                        label = if (ui.playlistSuggestionsLoading) "Loading..." else "Refresh",
+                        icon = null,
+                        accent = accent,
+                        memoryKey = "collection:suggestions-refresh",
+                    ) {
+                        if (!ui.playlistSuggestionsLoading) vm.refreshPlaylistSuggestions()
+                    }
+                }
+            }
+            itemsIndexed(
+                items = ui.playlistSuggestions,
+                key = { idx, track -> "tv-suggestion-${track.id}-$idx" },
+                contentType = { _, _ -> "track-row" },
+            ) { idx, track ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        TvTrackRow(
+                            track = track,
+                            index = idx + 1,
+                            isPlaying = playback.currentTrack?.id == track.id,
+                            accent = accent,
+                            onClick = { playTrackAndOpenPlayer(vm, ui.playlistSuggestions, idx, playback.currentTrack?.id) },
+                            onMore = { vm.openTrackMenu(track) },
+                        )
+                    }
+                    TvActionPill(
+                        label = "Add",
+                        icon = null,
+                        accent = accent,
+                        memoryKey = "collection:sug-add-${track.id}",
+                    ) {
+                        vm.addSuggestedToPlaylist(col.id, track)
+                    }
+                }
+            }
+        }
     }
 
     if (showEdit) {
@@ -3044,6 +3096,14 @@ private fun TvSettingsBody(
                 Text("Signed in as ${ui.account.name}", color = YtmTokens.TextDim)
                 TvActionPill("Sign out", null, accent, memoryKey = "settings:account-action") { vm.signOut() }
             }
+            TvTogglePill(
+                label = "YouTube Music Premium",
+                checked = ui.premiumOverride,
+                accent = accent,
+                memoryKey = "settings:premium-override",
+            ) {
+                vm.setPremiumOverride(!ui.premiumOverride)
+            }
         } else {
             TvActionPill("Sign in (QR / Phone)", null, accent, selected = true, memoryKey = "settings:account-action", onClick = onRequestSignIn)
         }
@@ -3103,6 +3163,11 @@ private fun TvSettingsBody(
         TvTogglePill("Show podcasts", ui.showPodcasts, accent, "settings:podcasts") { vm.setShowPodcasts(!ui.showPodcasts) }
         TvTogglePill("Show comments", ui.showComments, accent, "settings:comments") { vm.setShowComments(!ui.showComments) }
         TvTogglePill("Restricted Mode", ui.restrictedMode, accent, "settings:restricted") { vm.setRestrictedMode(!ui.restrictedMode) }
+        if (ui.hiddenSongs.isNotEmpty()) {
+            TvActionPill("Unhide ${ui.hiddenSongs.size} hidden song(s)", null, accent, memoryKey = "settings:unhide-all") {
+                vm.unhideAllSongs()
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
         Text("Song ratings", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
@@ -3116,7 +3181,7 @@ private fun TvSettingsBody(
         Text("Sound", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
         TvPickerRow(
             title = "Volume normalization",
-            options = listOf("off" to "Off", "normal" to "Normal", "quiet" to "Quiet"),
+            options = listOf("off" to "Off", "normal" to "Normal", "loud" to "Loud", "quiet" to "Quiet"),
             selectedKey = ui.normalization,
             accent = accent,
             onSelect = vm::setNormalization,
@@ -3147,6 +3212,91 @@ private fun TvSettingsBody(
             accent = accent,
             onSelect = vm::setReverbPreset,
         )
+        if (ui.rememberedSongSounds.isNotEmpty()) {
+            Text(
+                text = "Remembered song sound (${ui.rememberedSongSounds.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = YtmTokens.TextDim,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                item(key = "tv-forget-all-sound") {
+                    TvActionPill("Forget all", null, accent, memoryKey = "settings:forget-all-sound") {
+                        vm.forgetAllSongSounds()
+                    }
+                }
+                items(
+                    items = ui.rememberedSongSounds.entries.toList(),
+                    key = { (id, _) -> "tv-forget-sound-$id" },
+                ) { (id, ov) ->
+                    TvActionPill("Forget: ${ov.title}", null, accent, memoryKey = "settings:forget-sound-$id") {
+                        vm.forgetSongSound(id)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Audio sources", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        var showAddSourceDialog by remember { mutableStateOf(false) }
+        TvTogglePill(
+            label = "Download from sources",
+            checked = ui.downloadFromSources,
+            accent = accent,
+            memoryKey = "settings:download-from-sources",
+        ) {
+            vm.setDownloadFromSources(!ui.downloadFromSources)
+        }
+        TvActionPill(
+            label = if (ui.addingAudioSource) "Adding audio source..." else "Add audio source",
+            icon = null,
+            accent = accent,
+            memoryKey = "settings:add-audio-source",
+        ) {
+            if (!ui.addingAudioSource) showAddSourceDialog = true
+        }
+        if (ui.audioSources.isNotEmpty()) {
+            ui.audioSources.forEachIndexed { idx, src ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvTogglePill(
+                        label = "${src.name} (${src.host})",
+                        checked = src.enabled,
+                        accent = accent,
+                        memoryKey = "settings:source-toggle-$idx",
+                    ) {
+                        vm.toggleAudioSourceEnabled(idx)
+                    }
+                    TvActionPill(
+                        label = "Remove",
+                        icon = null,
+                        accent = accent,
+                        memoryKey = "settings:source-remove-$idx",
+                    ) {
+                        vm.removeAudioSource(idx)
+                    }
+                }
+            }
+        }
+        if (showAddSourceDialog) {
+            TvTextInputDialog(
+                title = "Audio source URL (https://…)",
+                initial = "",
+                accent = accent,
+                onSave = { url ->
+                    showAddSourceDialog = false
+                    if (url.isNotBlank()) {
+                        vm.addAudioSource(url) { res ->
+                            res.onFailure { err ->
+                                vm.showToast(err.localizedMessage ?: "Couldn't add source")
+                            }
+                        }
+                    }
+                },
+                onDismiss = { showAddSourceDialog = false },
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
         Text("Video", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
@@ -3201,6 +3351,7 @@ private fun TvSettingsBody(
             }
         }
         TvTogglePill("Romanization", ui.lyricsRomanization, accent, "settings:romanization") { vm.setLyricsRomanization(!ui.lyricsRomanization) }
+        TvTogglePill("Romanized lines only", ui.lyricsRomanizedOnly, accent, "settings:romanized-only") { vm.setLyricsRomanizedOnly(!ui.lyricsRomanizedOnly) }
         TvTogglePill("Translation", ui.lyricsTranslation, accent, "settings:translation") { vm.setLyricsTranslation(!ui.lyricsTranslation) }
         TvPickerRow(
             title = "Translate into",
@@ -3209,6 +3360,32 @@ private fun TvSettingsBody(
             accent = accent,
             onSelect = vm::setLyricsTargetLanguage,
         )
+        if (ui.contentLanguageOptions.isNotEmpty()) {
+            Text("Skip translation for", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
+            val langOptions = remember(ui.contentLanguageOptions) {
+                ui.contentLanguageOptions.distinctBy {
+                    com.ytmrs.android.auth.SessionStore.normalizeLangBase(it.code) ?: it.code
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(
+                    items = langOptions,
+                    key = { "tv-skip-lang-${it.code}" },
+                ) { opt ->
+                    val base = com.ytmrs.android.auth.SessionStore.normalizeLangBase(opt.code)
+                    val selected = base != null && base in ui.lyricsSkipLanguages
+                    TvActionPill(
+                        label = opt.label,
+                        icon = null,
+                        accent = accent,
+                        selected = selected,
+                        memoryKey = "settings:skip-lang-${opt.code}",
+                    ) {
+                        vm.toggleLyricsSkipLanguage(opt.code)
+                    }
+                }
+            }
+        }
         TvTogglePill("NetEase lyrics", ui.neteaseLyrics, accent, "settings:netease") { vm.setNetEaseLyrics(!ui.neteaseLyrics) }
         TvStepperRow("Lyrics text size", "${ui.lyricsTextSizePercent}%", accent, { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent - 10) }, { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent + 10) })
         TvPickerRow(
@@ -3444,6 +3621,47 @@ private fun TvSettingsBody(
             clearTvCaches(cacheContext)
             vm.showToast("Cache cleared")
             cacheLabel = "Cache: cleared"
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Listening history", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        TvTogglePill(
+            label = "Keep listening history",
+            checked = ui.keepListeningHistory,
+            accent = accent,
+            memoryKey = "settings:keep-history",
+        ) {
+            vm.setKeepListeningHistory(!ui.keepListeningHistory)
+        }
+        val tvHist = ui.historySummary
+        Text(
+            text = "${tvHist.countedPlays} plays · ${com.ytmrs.android.history.ListeningHistoryStore.formatListeningDuration(tvHist.totalHeardMs)} · ${tvHist.uniqueSongs} songs",
+            color = YtmTokens.TextDim,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvActionPill("Export history", null, accent, memoryKey = "settings:export-history") {
+                vm.exportListeningHistory { res ->
+                    res.fold(
+                        onSuccess = { (count, jsonl) ->
+                            if (count == 0) {
+                                vm.showToast("No listening history to export")
+                            } else {
+                                com.ytmrs.android.ui.components.shareTextExport(
+                                    context = cacheContext,
+                                    fileName = "ytm-history.jsonl",
+                                    mime = "application/x-ndjson",
+                                    chooserTitle = "Export listening history",
+                                    contents = jsonl,
+                                )
+                            }
+                        },
+                        onFailure = { err -> vm.showToast(err.localizedMessage ?: "Export failed") },
+                    )
+                }
+            }
+            TvActionPill("Clear history", null, accent, memoryKey = "settings:clear-history") {
+                vm.clearListeningHistory()
+            }
         }
 
         Spacer(Modifier.height(8.dp))

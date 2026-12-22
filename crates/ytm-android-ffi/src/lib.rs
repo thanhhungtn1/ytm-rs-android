@@ -89,6 +89,7 @@ pub enum FfiTargetKind {
     Playlist,
     Artist,
     Mood,
+    Search,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -316,6 +317,14 @@ pub struct FfiCollection {
     pub saved: bool,
     /// An album's playlist id, which saving it to the library takes.
     pub save_id: Option<String>,
+    /// Token to fetch suggested songs for an owned playlist.
+    pub suggestions_token: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiSuggestedSongs {
+    pub tracks: Vec<FfiTrack>,
+    pub next_token: Option<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -329,6 +338,7 @@ pub struct FfiArtistPage {
     pub mix_id: Option<String>,
     pub subscribed: bool,
     pub top_songs: Vec<FfiTrack>,
+    pub library_list_id: Option<String>,
     pub shelves: Vec<FfiShelf>,
 }
 
@@ -345,8 +355,62 @@ pub struct FfiResolvedStream {
     pub url: String,
     pub user_agent: String,
     pub is_hls: bool,
+    pub is_dash: bool,
     pub duration_ms: u64,
     pub loudness_db: Option<f32>,
+    pub format_label: Option<String>,
+    pub source_name: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiAudioSource {
+    pub url: String,
+    pub name: String,
+    pub id: String,
+    pub enabled: bool,
+    pub allow_downloads: bool,
+    pub host: String,
+}
+
+impl From<ytm_core::sources::UserSource> for FfiAudioSource {
+    fn from(s: ytm_core::sources::UserSource) -> Self {
+        let host = s.host();
+        Self {
+            url: s.url,
+            name: s.name,
+            id: s.id,
+            enabled: s.enabled,
+            allow_downloads: s.allow_downloads,
+            host,
+        }
+    }
+}
+
+impl From<FfiAudioSource> for ytm_core::sources::UserSource {
+    fn from(s: FfiAudioSource) -> Self {
+        Self {
+            url: s.url,
+            name: s.name,
+            id: s.id,
+            enabled: s.enabled,
+            allow_downloads: s.allow_downloads,
+        }
+    }
+}
+
+fn add_error_to_core_error(e: ytm_core::sources::AddError) -> AndroidCoreError {
+    use ytm_core::sources::AddError;
+    let reason = match e {
+        AddError::BadAddress => "Enter a valid http(s) audio source URL",
+        AddError::Insecure => "Plain HTTP is allowed only on local or home networks; use HTTPS",
+        AddError::Unreachable => "Could not reach that audio source",
+        AddError::NotAddOn => "That URL is not a compatible audio source add-on",
+        AddError::NoSearch => "That audio source does not support song search",
+        AddError::Declined => "That audio source declined the request (unauthorized)",
+    };
+    AndroidCoreError::RequestFailed {
+        reason: reason.to_owned(),
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -389,6 +453,7 @@ pub struct FfiLyricsSourceResult {
     pub provider_key: String,
     pub source_name: String,
     pub sync_kind: String,
+    pub language: Option<String>,
     pub lines: Vec<FfiLyricsLine>,
     /// The first sung line, for the picker's preview.
     pub preview: String,
@@ -398,6 +463,7 @@ pub struct FfiLyricsSourceResult {
 pub struct FfiLyricsResult {
     pub source_name: String,
     pub sync_kind: String,
+    pub language: Option<String>,
     pub lines: Vec<FfiLyricsLine>,
     /// A lyrics source failed to answer, so a later look may find more.
     pub incomplete: bool,
@@ -818,6 +884,7 @@ pub fn fetch_collection(id: String, is_album: bool) -> Result<FfiCollection, And
         sorts,
         saved,
         save_id: col.save_id,
+        suggestions_token: col.suggestions_token,
     })
 }
 
@@ -843,6 +910,18 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
                 speed_dial: false,
             });
         }
+    }
+    if !page.library.is_empty() {
+        shelves.push(FfiShelf {
+            title: "From your library".to_owned(),
+            cards: page.library.iter().map(map_card).collect(),
+            tracks: Vec::new(),
+            release_source: None,
+            strapline: None,
+            strap_thumb_url: None,
+            own: false,
+            speed_dial: false,
+        });
     }
     if !page.playlists.is_empty() {
         shelves.push(FfiShelf {
@@ -878,6 +957,7 @@ pub fn fetch_artist(id: String) -> Result<FfiArtistPage, AndroidCoreError> {
         mix_id: page.mix,
         subscribed: page.subscribed,
         top_songs: page.top.iter().map(map_track).collect(),
+        library_list_id: page.library_list,
         shelves,
     })
 }
@@ -904,17 +984,77 @@ pub fn fetch_radio(video_id: String, mix_id: Option<String>) -> Result<Vec<FfiTr
     Ok(tracks.iter().map(map_track).collect())
 }
 
+impl From<ytm_core::ResolvedStream> for FfiResolvedStream {
+    fn from(s: ytm_core::ResolvedStream) -> Self {
+        Self {
+            url: s.url,
+            user_agent: s.user_agent,
+            is_hls: s.is_hls,
+            is_dash: s.is_dash,
+            duration_ms: s.duration_ms,
+            loudness_db: s.loudness_db,
+            format_label: s.format_label,
+            source_name: s.source_name,
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn resolve_stream(video_id: String) -> Result<FfiResolvedStream, AndroidCoreError> {
     let c = core()?;
     let s = c.runtime().block_on(c.resolve_stream(&video_id)).map_err(err)?;
-    Ok(FfiResolvedStream {
-        url: s.url,
-        user_agent: s.user_agent,
-        is_hls: s.is_hls,
-        duration_ms: s.duration_ms,
-        loudness_db: s.loudness_db,
-    })
+    Ok(FfiResolvedStream::from(s))
+}
+
+#[uniffi::export]
+pub fn set_audio_sources(sources: Vec<FfiAudioSource>, allow_downloads: bool) {
+    let mapped = sources.into_iter().map(Into::into).collect();
+    ytm_core::sources::set_list(mapped);
+    ytm_core::sources::set_downloads(allow_downloads);
+}
+
+#[uniffi::export]
+pub fn check_audio_source(pasted_url: String) -> Result<FfiAudioSource, AndroidCoreError> {
+    let c = core()?;
+    let src = c
+        .runtime()
+        .block_on(c.check_audio_source(&pasted_url))
+        .map_err(add_error_to_core_error)?;
+    Ok(FfiAudioSource::from(src))
+}
+
+#[uniffi::export]
+pub fn test_audio_source(url: String) -> Result<(), AndroidCoreError> {
+    let c = core()?;
+    c.runtime()
+        .block_on(c.test_audio_source(&url))
+        .map_err(add_error_to_core_error)
+}
+
+#[uniffi::export]
+pub fn resolve_stream_for_track(
+    video_id: String,
+    title: String,
+    artists: Vec<String>,
+    duration_secs: Option<u32>,
+    has_video: bool,
+    for_download: bool,
+    skip_custom_sources: bool,
+) -> Result<FfiResolvedStream, AndroidCoreError> {
+    let c = core()?;
+    let s = c
+        .runtime()
+        .block_on(c.resolve_stream_for_track(
+            &video_id,
+            &title,
+            &artists,
+            duration_secs,
+            has_video,
+            for_download,
+            skip_custom_sources,
+        ))
+        .map_err(err)?;
+    Ok(FfiResolvedStream::from(s))
 }
 
 #[uniffi::export]
@@ -924,7 +1064,21 @@ pub fn resolve_video_stream(video_id: String, max_height: u32) -> Result<FfiReso
         .runtime()
         .block_on(c.resolve_video_stream(&video_id, max_height))
         .map_err(err)?;
-    Ok(FfiResolvedVideoStream {
+    Ok(map_video_stream(s))
+}
+
+#[uniffi::export]
+pub fn resolve_video_hls_stream(video_id: String, max_height: u32) -> Result<FfiResolvedVideoStream, AndroidCoreError> {
+    let c = core()?;
+    let s = c
+        .runtime()
+        .block_on(c.resolve_video_hls_stream(&video_id, max_height))
+        .map_err(err)?;
+    Ok(map_video_stream(s))
+}
+
+fn map_video_stream(s: ytm_core::ResolvedVideoStream) -> FfiResolvedVideoStream {
+    FfiResolvedVideoStream {
         video_url: s.video_url,
         video_user_agent: s.video_user_agent,
         audio_url: s.audio_url,
@@ -935,7 +1089,13 @@ pub fn resolve_video_stream(video_id: String, max_height: u32) -> Result<FfiReso
         duration_ms: s.duration_ms,
         loudness_db: s.loudness_db,
         available_heights: s.available_heights,
-    })
+    }
+}
+
+#[uniffi::export]
+pub fn set_premium_override(on: bool) -> Result<(), AndroidCoreError> {
+    core()?.set_premium_override(on);
+    Ok(())
 }
 
 #[uniffi::export]
@@ -1004,6 +1164,7 @@ fn map_lyrics_source(lyrics: &ytm_core::lyrics::Lyrics) -> FfiLyricsSourceResult
         provider_key: lyrics.provider.key().to_owned(),
         source_name: lyrics.provider.name().to_owned(),
         sync_kind: sync_kind_name(lyrics.provider),
+        language: lyrics.language.clone(),
         preview: lyrics
             .lines
             .iter()
@@ -1019,6 +1180,7 @@ fn map_lyrics_result(set: &ytm_core::lyrics::LyricsSet, custom: bool) -> Option<
     Some(FfiLyricsResult {
         source_name: best.provider.name().to_owned(),
         sync_kind: sync_kind_name(best.provider),
+        language: best.language.clone(),
         lines: map_lyrics_lines(best),
         incomplete: set.incomplete,
         custom,
@@ -1226,8 +1388,8 @@ pub fn end_play_report(video_id: String) -> Result<(), AndroidCoreError> {
 /// Desktop's normalization gain in dB for a measured loudness: Normal to the -14 LUFS
 /// target, Quiet 5 dB under it, boosting at most 6 dB.
 #[uniffi::export]
-pub fn normalization_gain_db(loudness_db: f32, quiet: bool) -> f32 {
-    ytm_core::normalization_gain_db(loudness_db, quiet)
+pub fn normalization_gain_db(loudness_db: f32, level: String) -> f32 {
+    ytm_core::normalization_gain_db(loudness_db, &level)
 }
 
 #[uniffi::export]
@@ -1453,12 +1615,13 @@ pub fn set_collaboration_allow(playlist_id: String, allow: bool) -> Result<(), A
 #[uniffi::export]
 pub fn resolve_link(url: String) -> Result<Option<FfiResolvedLink>, AndroidCoreError> {
     let c = core()?;
-    let target = c.runtime().block_on(c.resolve_link(&url)).map_err(err)?;
-    Ok(target.map(|t| match t {
-        Target::Song(track) => FfiResolvedLink { kind: FfiTargetKind::Song, id: track.id.clone(), title: track.title.clone(), track: Some(map_track(&track)) },
-        Target::Album(id) => FfiResolvedLink { kind: FfiTargetKind::Album, id, title: String::new(), track: None },
-        Target::Playlist(id) => FfiResolvedLink { kind: FfiTargetKind::Playlist, id, title: String::new(), track: None },
-        Target::Artist(id) => FfiResolvedLink { kind: FfiTargetKind::Artist, id, title: String::new(), track: None },
+    let resolved = c.runtime().block_on(c.resolve_link(&url)).map_err(err)?;
+    Ok(resolved.map(|r| match r {
+        ytm_core::LinkResolution::Target(Target::Song(track)) => FfiResolvedLink { kind: FfiTargetKind::Song, id: track.id.clone(), title: track.title.clone(), track: Some(map_track(&track)) },
+        ytm_core::LinkResolution::Target(Target::Album(id)) => FfiResolvedLink { kind: FfiTargetKind::Album, id, title: String::new(), track: None },
+        ytm_core::LinkResolution::Target(Target::Playlist(id)) => FfiResolvedLink { kind: FfiTargetKind::Playlist, id, title: String::new(), track: None },
+        ytm_core::LinkResolution::Target(Target::Artist(id)) => FfiResolvedLink { kind: FfiTargetKind::Artist, id, title: String::new(), track: None },
+        ytm_core::LinkResolution::Search(query) => FfiResolvedLink { kind: FfiTargetKind::Search, id: query.clone(), title: query, track: None },
     }))
 }
 
@@ -1580,9 +1743,9 @@ pub fn fetch_canvas_clip(track: FfiTrack) -> Option<String> {
 
 /// Romanization/translation for lyric lines, index-aligned (empty guesses stay empty).
 #[uniffi::export]
-pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<String>, target: String) -> Vec<FfiLyricsExtraLine> {
+pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<String>, target: String, translate: bool) -> Vec<FfiLyricsExtraLine> {
     let Some(c) = core().ok() else { return lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect() };
-    let extras = c.runtime().block_on(c.lyrics_extras(&cache_key, lines.clone(), lang.as_deref(), &target));
+    let extras = c.runtime().block_on(c.lyrics_extras(&cache_key, lines.clone(), lang.as_deref(), &target, translate));
     match extras {
         Some(e) => (0..lines.len()).map(|i| FfiLyricsExtraLine {
             roman: e.roman.get(i).cloned().flatten(),
@@ -1590,6 +1753,27 @@ pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<S
         }).collect(),
         None => lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect(),
     }
+}
+
+#[uniffi::export]
+pub fn scrobble_title(title: String) -> String {
+    ytm_core::lyrics::scrobble_title(&title)
+}
+
+#[uniffi::export]
+pub fn fetch_public_like_count(video_id: String) -> Result<Option<u64>, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.public_like_count(&video_id)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn fetch_playlist_suggestions(token: String, refresh: bool) -> Result<FfiSuggestedSongs, AndroidCoreError> {
+    let c = core()?;
+    let res = c.runtime().block_on(c.playlist_suggestions(&token, refresh)).map_err(err)?;
+    Ok(FfiSuggestedSongs {
+        tracks: res.tracks.iter().map(map_track).collect(),
+        next_token: res.next,
+    })
 }
 
 /// Upload an audio file (at a readable path) to the account's uploads.

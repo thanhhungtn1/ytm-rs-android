@@ -7,15 +7,20 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytmrs.android.R
 import com.ytmrs.android.core.YtmRepository
+import com.ytmrs.android.history.ListeningHistoryStore
+import com.ytmrs.android.history.ListeningHistorySummary
 import com.ytmrs.android.media.DownloadsStore
 import com.ytmrs.android.media.PlayerController
+import com.ytmrs.android.media.SongSoundOverride
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.updater.AppUpdater
 import com.ytmrs.android.updater.UpdateState
 import com.ytmrs.android.voice.RecognizeCaptureUnavailableException
 import com.ytmrs.android.voice.RecognizeSongCapture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +35,7 @@ import uniffi.ytm_android_ffi.FfiContentCountry
 import uniffi.ytm_android_ffi.FfiContentLanguage
 import uniffi.ytm_android_ffi.FfiContentLocale
 import uniffi.ytm_android_ffi.FfiArtistPage
+import uniffi.ytm_android_ffi.FfiAudioSource
 import uniffi.ytm_android_ffi.FfiCard
 import uniffi.ytm_android_ffi.FfiCollection
 import uniffi.ytm_android_ffi.FfiExploreFeed
@@ -111,6 +117,7 @@ data class UiState(
     val actionBeforeSetId: String? = null,
     val actionAfterSetId: String? = null,
     val toastMessage: String? = null,
+    val toastActionLabel: String? = null,
     val coreInfo: AndroidCoreInfo? = null,
     val recognize: RecognizeState = RecognizeState.Hidden,
     // ---- parity-pass settings mirrors (persisted in SessionStore) ----
@@ -145,8 +152,10 @@ data class UiState(
     val transposeSemitones: Int = 0,
     val reverbPreset: String = "off",
     val lyricsRomanization: Boolean = true,
+    val lyricsRomanizedOnly: Boolean = false,
     val lyricsTranslation: Boolean = true,
     val lyricsTargetLanguage: String = "en",
+    val lyricsSkipLanguages: Set<String> = emptySet(),
     val lyricsOffsetMs: Int = 0,
     val lyricsWordTrimMs: Int = 0,
     val lyricsLineTrimMs: Int = 0,
@@ -156,6 +165,16 @@ data class UiState(
     val neteaseLyrics: Boolean = false,
     val lyricsDisabledProviders: Set<String> = emptySet(),
     val accentOverride: String = "cover",
+    val hiddenSongs: Set<String> = emptySet(),
+    val rememberedSongSounds: Map<String, SongSoundOverride> = emptyMap(),
+    val playlistSuggestions: List<FfiTrack> = emptyList(),
+    val playlistSuggestionsNextToken: String? = null,
+    val playlistSuggestionsLoading: Boolean = false,
+    val keepListeningHistory: Boolean = true,
+    val historySummary: ListeningHistorySummary = ListeningHistorySummary(0, 0, 0L, 0),
+    val audioSources: List<FfiAudioSource> = emptyList(),
+    val downloadFromSources: Boolean = false,
+    val addingAudioSource: Boolean = false,
     val appFont: String = "inter",
     val startPage: String = "home",
     val hiddenHomeSections: Set<String> = emptySet(),
@@ -164,6 +183,7 @@ data class UiState(
     val proxyUrl: String = "",
     val listenBrainzToken: String = "",
     val downloadsOnMobileData: Boolean = false,
+    val premiumOverride: Boolean = false,
     /** The brand channel being acted as (`null`: the Google account's own). */
     val currentChannelPageId: String? = null,
     /** Completed downloads (Library › Downloads), newest first. */
@@ -267,8 +287,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             transposeSemitones = repository.sessionStore.getTransposeSemitones(),
             reverbPreset = repository.sessionStore.getReverbPreset(),
             lyricsRomanization = repository.sessionStore.getLyricsRomanization(),
+            lyricsRomanizedOnly = repository.sessionStore.getLyricsRomanizedOnly(),
             lyricsTranslation = repository.sessionStore.getLyricsTranslation(),
             lyricsTargetLanguage = repository.sessionStore.getLyricsTargetLanguage(),
+            lyricsSkipLanguages = repository.sessionStore.getLyricsSkipLanguages(),
             lyricsOffsetMs = repository.sessionStore.getLyricsOffsetMs(),
             lyricsWordTrimMs = repository.sessionStore.getLyricsWordTrimMs(),
             lyricsLineTrimMs = repository.sessionStore.getLyricsLineTrimMs(),
@@ -278,6 +300,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             neteaseLyrics = repository.sessionStore.getNetEaseLyrics(),
             lyricsDisabledProviders = repository.sessionStore.getLyricsDisabledProviders(),
             accentOverride = repository.sessionStore.getAccentOverride(),
+            hiddenSongs = repository.sessionStore.getHiddenSongs(),
+            rememberedSongSounds = repository.sessionStore.getSongSoundOverrides(),
             appFont = repository.sessionStore.getAppFont(),
             startPage = repository.sessionStore.getStartPage(),
             hiddenHomeSections = repository.sessionStore.getHiddenHomeSections(),
@@ -286,9 +310,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             proxyUrl = repository.sessionStore.getProxyUrl(),
             listenBrainzToken = repository.sessionStore.getListenBrainzToken(),
             downloadsOnMobileData = repository.sessionStore.getDownloadsOnMobileData(),
+            premiumOverride = repository.sessionStore.getPremiumOverride(),
             currentChannelPageId = repository.sessionStore.getChannelPageId(),
             appVersion = updater.currentVersion,
             autoUpdate = repository.sessionStore.getAutoUpdate(),
+            keepListeningHistory = repository.sessionStore.getKeepHistory(),
+            audioSources = repository.sessionStore.getAudioSources(),
+            downloadFromSources = repository.sessionStore.getDownloadFromSources(),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -297,6 +325,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var suggestJob: Job? = null
     private var recognizeJob: Job? = null
+    private var toastClearJob: Job? = null
+    private var pendingToastAction: (() -> Unit)? = null
 
     /** Playlists made here lately, with when: YouTube Music's own list takes a few seconds
      *  to have one, so a library loaded meanwhile is shown with them (#974). */
@@ -313,12 +343,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Resume on open / pick up the queue from another device, paused (desktop).
             player.restoreOnOpenIfNeeded()
             refreshDownloads()
+            refreshHistorySummary()
         }
         viewModelScope.launch {
             player.state
                 .map { it.downloadedVersion }
                 .distinctUntilChanged()
                 .collect { refreshDownloads() }
+        }
+        viewModelScope.launch {
+            player.state
+                .map { Triple(it.currentTrack?.id, it.isSoundRemembered, it.downloadedVersion) }
+                .distinctUntilChanged()
+                .collect { syncActiveSoundState() }
         }
         viewModelScope.launch {
             updater.state.collect { state -> _ui.update { it.copy(updateState = state) } }
@@ -788,53 +825,220 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(fadeWhenPausing = on) }
     }
 
+    private fun syncActiveSoundState() {
+        val active = player.currentActiveSound()
+        val overrides = repository.sessionStore.getSongSoundOverrides()
+        _ui.update {
+            it.copy(
+                eqEnabled = active.eqEnabled,
+                eqPreset = active.eqPreset,
+                speedPercent = active.speedPercent,
+                keepPitch = active.keepPitch,
+                transposeSemitones = active.transposeSemitones,
+                reverbPreset = active.reverbPreset,
+                rememberedSongSounds = overrides,
+            )
+        }
+    }
+
     fun setEqEnabled(on: Boolean) {
-        repository.sessionStore.setEqEnabled(on)
-        _ui.update { it.copy(eqEnabled = on) }
-        player.sendSoundCommand()
+        player.setEqEnabled(on)
+        syncActiveSoundState()
     }
 
     fun setEqPreset(key: String) {
-        repository.sessionStore.setEqPreset(key)
-        _ui.update { it.copy(eqPreset = key) }
-        player.sendSoundCommand()
+        player.setEqPreset(key)
+        syncActiveSoundState()
     }
 
     fun setSpeedPercent(percent: Int) {
-        _ui.update { it.copy(speedPercent = percent) }
         player.setSpeedPercent(percent)
+        syncActiveSoundState()
     }
 
     fun setKeepPitch(on: Boolean) {
-        _ui.update { it.copy(keepPitch = on) }
         player.setKeepPitch(on)
+        syncActiveSoundState()
     }
 
     fun setTransposeSemitones(semitones: Int) {
-        val clamped = semitones.coerceIn(-12, 12)
-        _ui.update { it.copy(transposeSemitones = clamped) }
-        player.setTransposeSemitones(clamped)
+        player.setTransposeSemitones(semitones)
+        syncActiveSoundState()
     }
 
     fun setReverbPreset(key: String) {
-        repository.sessionStore.setReverbPreset(key)
-        _ui.update { it.copy(reverbPreset = key) }
-        player.sendSoundCommand()
+        player.setReverbPreset(key)
+        syncActiveSoundState()
+    }
+
+    fun refreshHistorySummary() {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                runCatching { ListeningHistoryStore.get(getApplication()).summary() }
+                    .getOrDefault(ListeningHistorySummary(0, 0, 0L, 0))
+            }
+            _ui.update { it.copy(historySummary = summary) }
+        }
+    }
+
+    fun setKeepListeningHistory(on: Boolean) {
+        repository.sessionStore.setKeepHistory(on)
+        _ui.update { it.copy(keepListeningHistory = on) }
+        player.onKeepHistoryChanged(on)
+        refreshHistorySummary()
+    }
+
+    fun clearListeningHistory() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                ListeningHistoryStore.get(getApplication()).clear()
+            }
+            _ui.update { it.copy(historySummary = ListeningHistorySummary(0, 0, 0L, 0)) }
+            showToast("Listening history cleared")
+        }
+    }
+
+    fun exportListeningHistory(onDone: (Result<Pair<Int, String>>) -> Unit) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { ListeningHistoryStore.get(getApplication()).exportJsonLines() }
+            }
+            onDone(res)
+        }
+    }
+
+    private fun saveAudioSourcesList(next: List<FfiAudioSource>, allowDownloads: Boolean = _ui.value.downloadFromSources) {
+        repository.sessionStore.setAudioSources(next)
+        repository.setAudioSources(next, allowDownloads)
+        _ui.update { it.copy(audioSources = next, downloadFromSources = allowDownloads) }
+        player.onAudioSourcesChanged()
+    }
+
+    fun setDownloadFromSources(on: Boolean) {
+        repository.sessionStore.setDownloadFromSources(on)
+        val current = _ui.value.audioSources
+        repository.setAudioSources(current, on)
+        _ui.update { it.copy(downloadFromSources = on) }
+    }
+
+    fun addAudioSource(pastedUrl: String, onResult: (Result<FfiAudioSource>) -> Unit) {
+        if (_ui.value.addingAudioSource) return
+        _ui.update { it.copy(addingAudioSource = true) }
+        viewModelScope.launch {
+            val res = repository.checkAudioSource(pastedUrl)
+            _ui.update { it.copy(addingAudioSource = false) }
+            res.fold(
+                onSuccess = { src ->
+                    val existing = _ui.value.audioSources
+                    if (existing.any { it.url == src.url }) {
+                        onResult(Result.failure(IllegalStateException("That audio source is already added")))
+                        return@fold
+                    }
+                    saveAudioSourcesList(existing + src)
+                    showToast("Added ${src.name}")
+                    onResult(Result.success(src))
+                },
+                onFailure = { err -> onResult(Result.failure(err)) },
+            )
+        }
+    }
+
+    fun toggleAudioSourceEnabled(index: Int) {
+        val current = _ui.value.audioSources.toMutableList()
+        val item = current.getOrNull(index) ?: return
+        current[index] = item.copy(enabled = !item.enabled)
+        saveAudioSourcesList(current)
+    }
+
+    fun toggleAudioSourceDownloads(index: Int) {
+        val current = _ui.value.audioSources.toMutableList()
+        val item = current.getOrNull(index) ?: return
+        current[index] = item.copy(allowDownloads = !item.allowDownloads)
+        saveAudioSourcesList(current)
+    }
+
+    fun moveAudioSource(index: Int, delta: Int) {
+        val target = index + delta
+        val current = _ui.value.audioSources.toMutableList()
+        if (index !in current.indices || target !in current.indices) return
+        val item = current.removeAt(index)
+        current.add(target, item)
+        saveAudioSourcesList(current)
+    }
+
+    fun removeAudioSource(index: Int) {
+        val current = _ui.value.audioSources.toMutableList()
+        if (index !in current.indices) return
+        val removed = current.removeAt(index)
+        saveAudioSourcesList(current)
+        showToast("Removed ${removed.name}")
+    }
+
+    fun setRememberSoundForCurrentTrack(remember: Boolean) {
+        player.setRememberSoundForCurrentTrack(remember)
+        syncActiveSoundState()
+        showToast(if (remember) "Remembered sound settings for this song" else "Using global sound settings")
+    }
+
+    fun forgetSongSound(videoId: String) {
+        player.forgetSongSound(videoId)
+        syncActiveSoundState()
+        showToast("Forgot per-song sound settings")
+    }
+
+    fun forgetAllSongSounds() {
+        player.forgetAllSongSounds()
+        syncActiveSoundState()
+        showToast("Cleared remembered song sound settings")
+    }
+
+    fun toggleHideSong(track: FfiTrack) {
+        val wasHidden = track.id in repository.sessionStore.getHiddenSongs()
+        val nextHidden = !wasHidden
+        repository.sessionStore.setSongHidden(track.id, nextHidden)
+        _ui.update { it.copy(hiddenSongs = repository.sessionStore.getHiddenSongs()) }
+        showToast(if (nextHidden) "Hidden from playback" else "Shown in playback again")
+        if (nextHidden && player.state.value.currentTrack?.id == track.id) {
+            player.skipNext()
+        }
+    }
+
+    fun unhideAllSongs() {
+        repository.sessionStore.clearHiddenSongs()
+        _ui.update { it.copy(hiddenSongs = emptySet()) }
+        showToast("Unhid all songs")
     }
 
     fun setLyricsRomanization(on: Boolean) {
         repository.sessionStore.setLyricsRomanization(on)
         _ui.update { it.copy(lyricsRomanization = on) }
+        player.refreshLyricsExtrasForCurrentTrack()
+    }
+
+    fun setLyricsRomanizedOnly(on: Boolean) {
+        repository.sessionStore.setLyricsRomanizedOnly(on)
+        _ui.update { it.copy(lyricsRomanizedOnly = on) }
     }
 
     fun setLyricsTranslation(on: Boolean) {
         repository.sessionStore.setLyricsTranslation(on)
         _ui.update { it.copy(lyricsTranslation = on) }
+        player.refreshLyricsExtrasForCurrentTrack()
     }
 
     fun setLyricsTargetLanguage(code: String) {
         repository.sessionStore.setLyricsTargetLanguage(code)
         _ui.update { it.copy(lyricsTargetLanguage = code) }
+        player.refreshLyricsExtrasForCurrentTrack()
+    }
+
+    fun toggleLyricsSkipLanguage(code: String) {
+        val base = com.ytmrs.android.auth.SessionStore.normalizeLangBase(code) ?: return
+        val updated = repository.sessionStore.getLyricsSkipLanguages().toMutableSet()
+        if (!updated.add(base)) updated.remove(base)
+        repository.sessionStore.setLyricsSkipLanguages(updated)
+        _ui.update { it.copy(lyricsSkipLanguages = repository.sessionStore.getLyricsSkipLanguages()) }
+        player.refreshLyricsExtrasForCurrentTrack()
     }
 
     fun setLyricsOffsets(globalMs: Int, wordMs: Int, lineMs: Int) {
@@ -913,6 +1117,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setListenBrainzToken(token: String) {
         repository.sessionStore.setListenBrainzToken(token)
         _ui.update { it.copy(listenBrainzToken = token) }
+    }
+
+    fun setPremiumOverride(on: Boolean) {
+        repository.setPremiumOverride(on)
+        player.clearStreamCaches()
+        _ui.update { it.copy(premiumOverride = on) }
     }
 
     /** Act as another of the account's channels (Settings › Channel, desktop). */
@@ -1120,7 +1330,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.saveCollectionToLibrary(playlistId, save).fold(
                 onSuccess = {
-                    showToast(if (save) "Saved to your library" else "Removed from your library")
+                    if (save) {
+                        showToast("Saved to your library")
+                    } else {
+                        showToast("Removed from your library", actionLabel = "Undo") {
+                            toggleCollectionSaved(col.copy(saved = false))
+                        }
+                    }
                     _ui.update { it.copy(collection = it.collection?.copy(saved = save)) }
                     loadLibrary()
                 },
@@ -1302,7 +1518,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.removeFromPlaylist(playlistId, listOf(track.id), listOf(setId)).fold(
                 onSuccess = {
-                    showToast("Removed from this playlist")
+                    showToast("Removed from this playlist", actionLabel = "Undo") {
+                        viewModelScope.launch {
+                            repository.addToPlaylist(playlistId, listOf(track.id), "force").fold(
+                                onSuccess = {
+                                    showToast("Added back to playlist")
+                                    _ui.value.collection?.let { if (it.id == playlistId) loadCollection(it.id, it.isAlbum) }
+                                    loadLibrary()
+                                },
+                                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't undo removal") },
+                            )
+                        }
+                    }
                     _ui.value.collection?.let { if (it.id == playlistId) loadCollection(it.id, it.isAlbum) }
                     loadLibrary()
                 },
@@ -1327,7 +1554,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.saveSongToLibrary(track.id, save).fold(
                 onSuccess = {
-                    showToast(if (save) "Saved to your library" else "Removed from your library")
+                    if (save) {
+                        showToast("Saved to your library")
+                    } else {
+                        showToast("Removed from your library", actionLabel = "Undo") {
+                            saveSongToggle(track, true, onDone)
+                        }
+                    }
                     onDone(save)
                 },
                 onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't change your library") },
@@ -1478,15 +1711,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { state ->
             val current = state.collection
             val same = current != null && current.id == id && current.isAlbum == isAlbum
-            state.copy(collectionLoading = true, collection = if (same) current else null)
+            state.copy(
+                collectionLoading = true,
+                collection = if (same) current else null,
+                playlistSuggestions = if (same) state.playlistSuggestions else emptyList(),
+                playlistSuggestionsNextToken = if (same) state.playlistSuggestionsNextToken else null,
+                playlistSuggestionsLoading = false,
+            )
         }
         viewModelScope.launch {
             repository.fetchCollection(id, isAlbum).fold(
-                onSuccess = { col -> _ui.update { it.copy(collection = col, collectionLoading = false) } },
+                onSuccess = { col ->
+                    _ui.update { it.copy(collection = col, collectionLoading = false) }
+                    val token = col.suggestionsToken
+                    if (col.owned && !col.isAlbum && !token.isNullOrBlank()) {
+                        loadPlaylistSuggestions(token, refresh = false)
+                    }
+                },
                 onFailure = { err ->
                     _ui.update { it.copy(collectionLoading = false) }
                     showToast(err.localizedMessage ?: "Failed to load collection")
                 },
+            )
+        }
+    }
+
+    private fun loadPlaylistSuggestions(token: String, refresh: Boolean) {
+        _ui.update { it.copy(playlistSuggestionsLoading = true) }
+        viewModelScope.launch {
+            repository.fetchPlaylistSuggestions(token, refresh).fold(
+                onSuccess = { res ->
+                    _ui.update {
+                        it.copy(
+                            playlistSuggestions = res.tracks,
+                            playlistSuggestionsNextToken = res.nextToken,
+                            playlistSuggestionsLoading = false,
+                        )
+                    }
+                },
+                onFailure = {
+                    _ui.update { it.copy(playlistSuggestionsLoading = false) }
+                },
+            )
+        }
+    }
+
+    fun refreshPlaylistSuggestions() {
+        val token = _ui.value.playlistSuggestionsNextToken
+            ?: _ui.value.collection?.suggestionsToken
+            ?: return
+        loadPlaylistSuggestions(token, refresh = true)
+    }
+
+    fun addSuggestedToPlaylist(playlistId: String, track: FfiTrack) {
+        viewModelScope.launch {
+            repository.addToPlaylist(playlistId, listOf(track.id), "skip").fold(
+                onSuccess = {
+                    _ui.update {
+                        it.copy(playlistSuggestions = it.playlistSuggestions.filterNot { t -> t.id == track.id })
+                    }
+                    showToast("Added to playlist")
+                    loadCollection(playlistId, isAlbum = false)
+                    loadLibrary()
+                },
+                onFailure = { err -> showToast(err.localizedMessage ?: "Couldn't add song") },
             )
         }
     }
@@ -1543,6 +1831,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             FfiTargetKind.PLAYLIST -> pushRoute(AppRoute.Collection(card.targetId, isAlbum = false, title = card.title))
             FfiTargetKind.ARTIST -> pushRoute(AppRoute.Artist(card.targetId, name = card.title))
             FfiTargetKind.MOOD -> pushRoute(AppRoute.Mood(title = card.title, params = card.targetId))
+            FfiTargetKind.SEARCH -> {
+                navigateTop(AppRoute.Search)
+                submitSearch(card.targetId)
+            }
         }
     }
 
@@ -1783,6 +2075,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         FfiTargetKind.MOOD -> {
                             showToast("Couldn't open that link")
                         }
+                        FfiTargetKind.SEARCH -> {
+                            navigateTop(AppRoute.Search)
+                            submitSearch(link.id)
+                        }
                     }
                 },
                 onFailure = { showToast("Couldn't open that link") },
@@ -1813,12 +2109,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showToast(msg: String) {
-        _ui.update { it.copy(toastMessage = msg) }
-        viewModelScope.launch {
-            delay(2_800L)
-            _ui.update { state -> if (state.toastMessage == msg) state.copy(toastMessage = null) else state }
+    fun showToast(msg: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+        toastClearJob?.cancel()
+        pendingToastAction = if (actionLabel != null) onAction else null
+        _ui.update { it.copy(toastMessage = msg, toastActionLabel = actionLabel) }
+        toastClearJob = viewModelScope.launch {
+            delay(if (actionLabel != null) 4_500L else 2_800L)
+            pendingToastAction = null
+            _ui.update { state ->
+                if (state.toastMessage == msg) state.copy(toastMessage = null, toastActionLabel = null) else state
+            }
         }
+    }
+
+    fun triggerToastAction() {
+        val action = pendingToastAction ?: return
+        toastClearJob?.cancel()
+        pendingToastAction = null
+        _ui.update { it.copy(toastMessage = null, toastActionLabel = null) }
+        action()
     }
 
     fun refreshCurrent() {

@@ -11,6 +11,7 @@ import uniffi.ytm_android_ffi.FfiContentLanguage
 import uniffi.ytm_android_ffi.FfiContentLocale
 import uniffi.ytm_android_ffi.FfiArtResult
 import uniffi.ytm_android_ffi.FfiArtistPage
+import uniffi.ytm_android_ffi.FfiAudioSource
 import uniffi.ytm_android_ffi.FfiChip
 import uniffi.ytm_android_ffi.FfiCollection
 import uniffi.ytm_android_ffi.FfiExploreFeed
@@ -29,6 +30,7 @@ import uniffi.ytm_android_ffi.FfiResolvedLink
 import uniffi.ytm_android_ffi.FfiScopedResults
 import uniffi.ytm_android_ffi.FfiSearchPage
 import uniffi.ytm_android_ffi.FfiSegment
+import uniffi.ytm_android_ffi.FfiSuggestedSongs
 import uniffi.ytm_android_ffi.FfiServerQueue
 import uniffi.ytm_android_ffi.FfiMusicVideo
 import uniffi.ytm_android_ffi.FfiPlaylistExport
@@ -105,10 +107,18 @@ class YtmRepository private constructor(context: Context) {
         runCatching { uniffi.ytm_android_ffi.setNeteaseLyricsEnabled(sessionStore.getNetEaseLyrics()) }
         runCatching { uniffi.ytm_android_ffi.setRestrictedMode(sessionStore.getRestrictedMode()) }
         runCatching { uniffi.ytm_android_ffi.setPodcastsEnabled(sessionStore.getShowPodcasts()) }
-        return initCore(
+        runCatching { uniffi.ytm_android_ffi.setPremiumOverride(sessionStore.getPremiumOverride()) }
+        val info = initCore(
             context.filesDir.absolutePath,
             context.cacheDir.absolutePath,
         )
+        runCatching {
+            uniffi.ytm_android_ffi.setAudioSources(
+                sessionStore.getAudioSources(),
+                sessionStore.getDownloadFromSources(),
+            )
+        }
+        return info
     }
 
     private fun systemProxyUrl(context: Context): String? = runCatching {
@@ -207,8 +217,43 @@ class YtmRepository private constructor(context: Context) {
     suspend fun resolveStream(videoId: String): Result<FfiResolvedStream> =
         ioRun { uniffi.ytm_android_ffi.resolveStream(videoId) }
 
+    suspend fun resolveStreamForTrack(
+        track: FfiTrack,
+        forDownload: Boolean = false,
+        skipCustomSources: Boolean = false,
+    ): Result<FfiResolvedStream> {
+        val artists = track.artistsDetail
+            .map { it.name.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { track.artists.split(",").map { it.trim() }.filter { it.isNotEmpty() } }
+        return ioRun {
+            uniffi.ytm_android_ffi.resolveStreamForTrack(
+                videoId = track.id,
+                title = track.title,
+                artists = artists,
+                durationSecs = track.durationSecs,
+                hasVideo = track.hasVideo,
+                forDownload = forDownload,
+                skipCustomSources = skipCustomSources,
+            )
+        }
+    }
+
+    fun setAudioSources(sources: List<FfiAudioSource>, allowDownloads: Boolean) {
+        runCatching { uniffi.ytm_android_ffi.setAudioSources(sources, allowDownloads) }
+    }
+
+    suspend fun checkAudioSource(url: String): Result<FfiAudioSource> =
+        ioRun { uniffi.ytm_android_ffi.checkAudioSource(url) }
+
+    suspend fun testAudioSource(url: String): Result<Unit> =
+        ioRun { uniffi.ytm_android_ffi.testAudioSource(url) }
+
     suspend fun resolveVideoStream(videoId: String, maxHeight: UInt = 720u): Result<FfiResolvedVideoStream> =
         ioRun { uniffi.ytm_android_ffi.resolveVideoStream(videoId, maxHeight) }
+
+    suspend fun resolveVideoHlsStream(videoId: String, maxHeight: UInt = 720u): Result<FfiResolvedVideoStream> =
+        ioRun { uniffi.ytm_android_ffi.resolveVideoHlsStream(videoId, maxHeight) }
 
     suspend fun findMusicVideo(song: FfiTrack): Result<FfiMusicVideo?> =
         ioRun { uniffi.ytm_android_ffi.findMusicVideo(song) }
@@ -287,8 +332,11 @@ class YtmRepository private constructor(context: Context) {
     suspend fun endPlayReport(videoId: String): Result<Unit> =
         ioRun { uniffi.ytm_android_ffi.endPlayReport(videoId) }
 
-    fun normalizationGainDb(loudnessDb: Float, quiet: Boolean): Float =
-        runCatching { uniffi.ytm_android_ffi.normalizationGainDb(loudnessDb, quiet) }.getOrDefault(0f)
+    fun normalizationGainDb(loudnessDb: Float, level: String): Float =
+        runCatching { uniffi.ytm_android_ffi.normalizationGainDb(loudnessDb, level) }.getOrDefault(0f)
+
+    fun scrobbleTitle(title: String): String =
+        runCatching { uniffi.ytm_android_ffi.scrobbleTitle(title) }.getOrDefault(title)
 
     suspend fun fetchRelated(videoId: String): Result<List<FfiShelf>> =
         ioRun { uniffi.ytm_android_ffi.fetchRelated(videoId) }
@@ -410,8 +458,20 @@ class YtmRepository private constructor(context: Context) {
     suspend fun fetchCanvasClip(track: FfiTrack): Result<String?> =
         ioRun { uniffi.ytm_android_ffi.fetchCanvasClip(track) }
 
-    suspend fun fetchLyricsExtras(cacheKey: String, lines: List<String>, lang: String?, target: String): Result<List<FfiLyricsExtraLine>> =
-        ioRun { uniffi.ytm_android_ffi.fetchLyricsExtras(cacheKey, lines, lang, target) }
+    suspend fun fetchLyricsExtras(
+        cacheKey: String,
+        lines: List<String>,
+        lang: String?,
+        target: String,
+        translate: Boolean = true,
+    ): Result<List<FfiLyricsExtraLine>> =
+        ioRun { uniffi.ytm_android_ffi.fetchLyricsExtras(cacheKey, lines, lang, target, translate) }
+
+    suspend fun fetchPublicLikeCount(videoId: String): Result<ULong?> =
+        ioRun { uniffi.ytm_android_ffi.fetchPublicLikeCount(videoId) }
+
+    suspend fun fetchPlaylistSuggestions(token: String, refresh: Boolean): Result<FfiSuggestedSongs> =
+        ioRun { uniffi.ytm_android_ffi.fetchPlaylistSuggestions(token, refresh) }
 
     fun setRestrictedMode(on: Boolean) {
         runCatching { uniffi.ytm_android_ffi.setRestrictedMode(on) }
@@ -423,6 +483,11 @@ class YtmRepository private constructor(context: Context) {
 
     fun setNetEaseLyrics(on: Boolean) {
         runCatching { uniffi.ytm_android_ffi.setNeteaseLyricsEnabled(on) }
+    }
+
+    fun setPremiumOverride(on: Boolean) {
+        sessionStore.setPremiumOverride(on)
+        runCatching { uniffi.ytm_android_ffi.setPremiumOverride(on) }
     }
 
     private suspend inline fun <T> ioRun(crossinline block: () -> T): Result<T> =

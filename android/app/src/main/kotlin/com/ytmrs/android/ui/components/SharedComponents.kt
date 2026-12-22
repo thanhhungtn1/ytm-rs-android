@@ -83,6 +83,8 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RemoveCircle
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Favorite
@@ -194,6 +196,7 @@ import com.ytmrs.android.ui.AppRoute
 import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.RecognizeState
 import com.ytmrs.android.ui.isCurrentSong
+import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.voice.VoiceLanguageOption
 import com.ytmrs.android.voice.initialVoiceLanguagePickerIndex
@@ -210,16 +213,18 @@ import kotlin.math.sin
 
 fun formatDurationSeconds(secs: UInt?): String {
     val total = secs?.toInt() ?: return ""
-    val m = total / 60
+    val h = total / 3600
+    val m = (total % 3600) / 60
     val s = total % 60
-    return "%d:%02d".format(m, s)
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
 fun formatDurationMs(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
-    val m = totalSec / 60
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
     val s = totalSec % 60
-    return "%d:%02d".format(m, s)
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
 /** App launcher logo (same treatment as the TV rail icon) for phone/tablet chrome. */
@@ -1169,6 +1174,16 @@ fun YtmTrackActionSheet(
                         vm.showToast("Downloads are off on mobile data — turn it on in Settings › Advanced")
                     }
                 }
+                val sheetUi by vm.ui.collectAsStateWithLifecycle()
+                val isHidden = track.id in sheetUi.hiddenSongs
+                SheetActionRow(
+                    if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    if (isHidden) "Unhide song" else "Hide song",
+                    YtmTokens.Text,
+                ) {
+                    vm.toggleHideSong(track)
+                    onDismiss()
+                }
                 SheetActionRow(Icons.Rounded.Info, "Song credits", YtmTokens.Text) {
                     showCredits = true
                 }
@@ -1369,6 +1384,8 @@ fun SongCreditsDialog(
     track: FfiTrack,
     onDismiss: () -> Unit,
 ) {
+    val uiState by vm.ui.collectAsStateWithLifecycle()
+    val playback by vm.player.state.collectAsStateWithLifecycle()
     var credits by remember(track.id) { mutableStateOf<List<uniffi.ytm_android_ffi.FfiCredit>?>(null) }
     var failed by remember(track.id) { mutableStateOf(false) }
     LaunchedEffect(track.id) {
@@ -1393,6 +1410,32 @@ fun SongCreditsDialog(
                 "${track.title} — ${track.artists}",
                 style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (track.id == playback.currentTrack?.id) {
+                playback.audioFormatLabel?.let { fmt ->
+                    Column {
+                        Text("Audio", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+                        Text(fmt, style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                    }
+                }
+                playback.activeSourceName?.let { srcName ->
+                    if (playback.audioFormatLabel?.contains(srcName) != true) {
+                        Column {
+                            Text("Source", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+                            Text(srcName, style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                        }
+                    }
+                }
+                playback.publicLikeCount?.let { likes ->
+                    Column {
+                        Text("Likes", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+                        Text(
+                            "${compactCount(likes, uiState.contentLanguage)} likes",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = YtmTokens.Text,
+                        )
+                    }
+                }
+            }
             when {
                 credits == null && !failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = YtmTokens.TextDim)
@@ -1482,6 +1525,7 @@ fun SpeedEffectsDialog(
     accent: Color,
     onDismiss: () -> Unit,
 ) {
+    val playback by vm.player.state.collectAsStateWithLifecycle()
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1523,6 +1567,18 @@ fun SpeedEffectsDialog(
                 OutlinedButton(onClick = { vm.setTransposeSemitones(ui.transposeSemitones - 1) }) { Text("−") }
                 Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(onClick = { vm.setTransposeSemitones(ui.transposeSemitones + 1) }) { Text("+") }
+            }
+            if (playback.currentTrack != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Remember for this song", style = MaterialTheme.typography.bodyLarge, color = YtmTokens.Text)
+                        Text("Save speed, pitch, EQ, and reverb for this track", style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = playback.isSoundRemembered,
+                        onCheckedChange = vm::setRememberSoundForCurrentTrack,
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = onDismiss) { Text("Close", color = YtmTokens.TextDim) }
@@ -2349,6 +2405,7 @@ fun ScopedKaraokeLyricsView(
         textSizePercent = uiState.lyricsTextSizePercent,
         lineWeight = uiState.lyricsLineWeight,
         showRomanization = uiState.lyricsRomanization,
+        romanizedOnly = uiState.lyricsRomanizedOnly,
         showTranslation = uiState.lyricsTranslation,
         translationSizePercent = uiState.lyricsTranslationSizePercent,
         onSelectSource = if (allowManualLyrics) vm.player::selectLyricsSource else null,
@@ -2599,10 +2656,26 @@ fun UpNextJumpToCurrentButton(
 fun sharePlaylistExport(context: Context, export: FfiPlaylistExport) {
     val fileName = "${export.title}.${export.extension}"
     val mime = if (export.extension == "csv") "text/csv" else "application/json"
+    shareTextExport(
+        context = context,
+        fileName = fileName,
+        mime = mime,
+        chooserTitle = "Export playlist",
+        contents = export.contents,
+    )
+}
+
+fun shareTextExport(
+    context: Context,
+    fileName: String,
+    mime: String,
+    chooserTitle: String,
+    contents: String,
+) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = mime
         putExtra(Intent.EXTRA_SUBJECT, fileName)
-        putExtra(Intent.EXTRA_TEXT, export.contents)
+        putExtra(Intent.EXTRA_TEXT, contents)
     }
     // A TV may "resolve" ACTION_SEND only to its framework stub, which just says there
     // is no app for this: that is no handler. The clipboard still hands the export over.
@@ -2610,13 +2683,13 @@ fun sharePlaylistExport(context: Context, export: FfiPlaylistExport) {
     val handlers = context.packageManager.queryIntentActivities(send, 0)
         .filter { it.activityInfo.packageName != "com.android.tv.frameworkpackagestubs" }
     val shared = handlers.isNotEmpty() && runCatching {
-        context.startActivity(Intent.createChooser(send, "Export playlist").apply {
+        context.startActivity(Intent.createChooser(send, chooserTitle).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         })
     }.isSuccess
     if (!shared) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(fileName, export.contents))
+        clipboard.setPrimaryClip(ClipData.newPlainText(fileName, contents))
         Toast.makeText(context, "Export copied to clipboard", Toast.LENGTH_LONG).show()
     }
 }

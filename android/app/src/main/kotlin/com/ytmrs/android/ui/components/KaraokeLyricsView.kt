@@ -93,6 +93,7 @@ fun KaraokeLyricsView(
     textSizePercent: Int = 100,
     lineWeight: String = "theme",
     showRomanization: Boolean = true,
+    romanizedOnly: Boolean = false,
     showTranslation: Boolean = true,
     translationSizePercent: Int = 100,
     onSelectSource: ((String) -> Unit)? = null,
@@ -231,6 +232,7 @@ fun KaraokeLyricsView(
                     textSizePercent = effectiveTextPercent,
                     lineWeight = lineWeight,
                     showRomanization = showRomanization,
+                    romanizedOnly = romanizedOnly,
                     showTranslation = showTranslation,
                     translationSizePercent = translationSizePercent,
                     isActive = isActive,
@@ -368,6 +370,7 @@ private fun KaraokeLineItem(
     textSizePercent: Int = 100,
     lineWeight: String = "theme",
     showRomanization: Boolean = true,
+    romanizedOnly: Boolean = false,
     showTranslation: Boolean = true,
     translationSizePercent: Int = 100,
     isActive: Boolean,
@@ -462,6 +465,11 @@ private fun KaraokeLineItem(
                 text = "• • •",
                 style = mainStyle.copy(color = if (isActive) accent else YtmTokens.TextDim),
             )
+        } else if (romanizedOnly && !line.romanized.isNullOrBlank()) {
+            Text(
+                text = line.romanized!!,
+                style = mainStyle,
+            )
         } else if (line.parts.isNotEmpty() && isActive && !isPlain) {
             FlowRow(
                 horizontalArrangement = Arrangement.Start,
@@ -483,7 +491,7 @@ private fun KaraokeLineItem(
             )
         }
 
-        if (showRomanization && !line.romanized.isNullOrBlank()) {
+        if (showRomanization && !(romanizedOnly && !line.romanized.isNullOrBlank()) && !line.romanized.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = line.romanized!!,

@@ -4,7 +4,10 @@
 pub mod art;
 #[path = "backend_types.rs"]
 pub mod backend;
+pub mod cache;
 pub mod canvas;
+pub mod elsewhere;
+pub mod heatmap;
 pub mod sponsorblock;
 pub mod translate;
 pub mod innertube;
@@ -13,10 +16,12 @@ pub mod link;
 pub mod locale;
 pub mod lyrics;
 pub mod lyrics_cache;
+pub mod match_song;
 pub mod model;
 pub mod playlist_export;
 pub mod proxy;
 pub mod recognize;
+pub mod sources;
 pub mod vault;
 pub mod webmusic;
 pub mod ytm;
@@ -33,6 +38,15 @@ use anyhow::Context;
 macro_rules! tr {
     ("backend-proxy-region") => {
         "YouTube Music is not available in this network region"
+    };
+    ("backend-region") => {
+        "YouTube Music isn't available in this region"
+    };
+    ("backend-bot-check") => {
+        "Google asked for a bot check on this network"
+    };
+    ("nav-from-library") => {
+        "From your library"
     };
     ("backend-channel-account-changed") => {
         "Account changed before channel switch completed"
@@ -111,8 +125,17 @@ pub struct ResolvedStream {
     pub url: String,
     pub user_agent: String,
     pub is_hls: bool,
+    pub is_dash: bool,
     pub duration_ms: u64,
     pub loudness_db: Option<f32>,
+    pub format_label: Option<String>,
+    pub source_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum LinkResolution {
+    Target(model::Target),
+    Search(String),
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +194,7 @@ pub struct CoreEngine {
     lyrics: Arc<lyrics::Client>,
     translate: Arc<translate::Client>,
     premium: RwLock<Option<(u64, bool)>>,
+    premium_override: std::sync::atomic::AtomicBool,
     report: std::sync::Mutex<Option<ReportState>>,
 }
 
@@ -203,6 +227,7 @@ impl CoreEngine {
             lyrics,
             translate,
             premium: RwLock::new(None),
+            premium_override: std::sync::atomic::AtomicBool::new(false),
             report: std::sync::Mutex::new(None),
         })
     }
@@ -228,11 +253,11 @@ impl CoreEngine {
     }
 
     pub async fn home(&self, params: Option<&str>) -> anyhow::Result<ytm::HomePage> {
-        ytm::home(&self.api, params, self.signed_in()).await
+        ytm::home(&self.api, params, self.signed_in(), true).await
     }
 
     pub async fn home_more(&self, token: &str) -> anyhow::Result<ytm::HomePage> {
-        ytm::home_more(&self.api, token, self.signed_in()).await
+        ytm::home_more(&self.api, token, self.signed_in(), true).await
     }
 
     pub async fn explore(&self) -> anyhow::Result<ExploreFeed> {
@@ -261,8 +286,8 @@ impl CoreEngine {
     /// linked artist on the account's own shelves and all but Quick picks.
     async fn preferred_artist_ids(&self, auth: bool) -> Vec<String> {
         let mut ids = std::collections::HashSet::new();
-        let Ok(home) = ytm::home(&self.api, None, auth).await else { return Vec::new() };
-        let picks = model::quick_picks(&home.shelves, &self.api.locale().hl);
+        let Ok(home) = ytm::home(&self.api, None, auth, true).await else { return Vec::new() };
+        let picks = model::quick_picks(&home.shelves, self.api.locale().hl);
         for (i, shelf) in home.shelves.iter().enumerate() {
             if !shelf.own && picks != Some(i) {
                 continue;
@@ -413,92 +438,238 @@ impl CoreEngine {
         ytm::related(&self.api, video_id, self.signed_in()).await
     }
 
+    pub fn set_premium_override(&self, on: bool) {
+        self.premium_override
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        *self.premium.write().unwrap() = None;
+    }
+
     async fn has_premium(&self, session: &webmusic::Session) -> bool {
+        if self.premium_override.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
         let epoch = self.api.epoch();
         if let Some((e, is_prem)) = *self.premium.read().unwrap()
             && e == epoch
         {
             return is_prem;
         }
-        let is_prem = session.is_premium(&self.http).await.unwrap_or(false);
+        let is_prem = match session.premium(&self.http).await {
+            Ok(Some(from)) => {
+                log::info!("account has Premium (detected via {from:?})");
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                log::warn!("Premium check failed: {e:#}");
+                false
+            }
+        };
         *self.premium.write().unwrap() = Some((epoch, is_prem));
         is_prem
     }
 
     pub async fn resolve_stream(&self, video_id: &str) -> anyhow::Result<ResolvedStream> {
+        let mut signed_in_not_premium = false;
+        let mut errs: Vec<anyhow::Error> = Vec::new();
+
         // 1. Signed-in webmusic path (Premium 256kbps / RSS feeds / age-restricted)
-        if let Some(session) = self.api.account()
-            && self.has_premium(&session).await
-        {
-            match session
-                .audio_stream(&self.http, &self.solver, video_id, innertube::Want::Play)
-                .await
-            {
-                Ok(webmusic::Audio::YouTube(s)) => {
-                    return Ok(ResolvedStream {
-                        url: s.url,
-                        user_agent: webmusic::UA.to_owned(),
-                        is_hls: false,
-                        duration_ms: s.duration_ms,
-                        loudness_db: s.loudness_db,
-                    });
+        if let Some(session) = self.api.account() {
+            if self.has_premium(&session).await {
+                match session
+                    .audio_stream(&self.http, &self.solver, video_id, innertube::Want::Play)
+                    .await
+                {
+                    Ok(webmusic::Audio::YouTube(s)) => {
+                        return Ok(ResolvedStream {
+                            url: s.url,
+                            user_agent: webmusic::UA.to_owned(),
+                            is_hls: false,
+                            is_dash: false,
+                            duration_ms: s.duration_ms,
+                            loudness_db: s.loudness_db,
+                            format_label: Some(format_stream_label(s.opus, s.bitrate, s.size, s.duration_ms, true)),
+                            source_name: None,
+                        });
+                    }
+                    Ok(webmusic::Audio::Feed(f)) => {
+                        return Ok(ResolvedStream {
+                            url: f.url,
+                            user_agent: webmusic::UA.to_owned(),
+                            is_hls: false,
+                            is_dash: false,
+                            duration_ms: f.duration_ms,
+                            loudness_db: None,
+                            format_label: Some("Podcast".to_owned()),
+                            source_name: None,
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("webmusic stream failed for {video_id}, falling back: {e:#}");
+                        errs.push(e);
+                    }
                 }
-                Ok(webmusic::Audio::Feed(f)) => {
-                    return Ok(ResolvedStream {
-                        url: f.url,
-                        user_agent: webmusic::UA.to_owned(),
-                        is_hls: false,
-                        duration_ms: f.duration_ms,
-                        loudness_db: None,
-                    });
-                }
-                Err(e) => {
-                    log::warn!("webmusic stream failed for {video_id}, falling back: {e:#}");
-                }
+            } else {
+                signed_in_not_premium = true;
             }
         }
 
         // 2. visionOS direct AAC/Opus
         let vd = self.api.visitor_data(false).await?;
-        if let Ok(s) = innertube::audio_stream(&self.http, video_id, &vd, innertube::Want::Play).await {
-            return Ok(ResolvedStream {
-                url: s.url,
-                user_agent: innertube::UA.to_owned(),
-                is_hls: false,
-                duration_ms: s.duration_ms,
-                loudness_db: s.loudness_db,
-            });
+        match innertube::audio_stream(&self.http, video_id, &vd, innertube::Want::Play).await {
+            Ok(s) => {
+                return Ok(ResolvedStream {
+                    url: s.url,
+                    user_agent: innertube::UA.to_owned(),
+                    is_hls: false,
+                    is_dash: false,
+                    duration_ms: s.duration_ms,
+                    loudness_db: s.loudness_db,
+                    format_label: Some(format_stream_label(s.opus, s.bitrate, s.size, s.duration_ms, false)),
+                    source_name: None,
+                });
+            }
+            Err(e) => errs.push(e),
         }
 
         // 3. iOS Producer fallback
-        if let Ok(s) = innertube::ios_producer_audio_stream(&self.http, video_id, &vd).await {
-            return Ok(ResolvedStream {
-                url: s.url,
-                user_agent: innertube::IOS_PRODUCER_UA.to_owned(),
-                is_hls: false,
-                duration_ms: s.duration_ms,
-                loudness_db: s.loudness_db,
-            });
+        match innertube::ios_producer_audio_stream(&self.http, video_id, &vd).await {
+            Ok(s) => {
+                return Ok(ResolvedStream {
+                    url: s.url,
+                    user_agent: innertube::IOS_PRODUCER_UA.to_owned(),
+                    is_hls: false,
+                    is_dash: false,
+                    duration_ms: s.duration_ms,
+                    loudness_db: s.loudness_db,
+                    format_label: Some(format_stream_label(s.opus, s.bitrate, s.size, s.duration_ms, false)),
+                    source_name: None,
+                });
+            }
+            Err(e) => errs.push(e),
         }
 
         // 4. HLS manifest fallback (fresh visitor data if needed)
-        let (url, duration_ms, loudness_db) = match innertube::hls_manifest(&self.http, video_id, &vd).await {
-            Ok(v) => v,
+        match innertube::hls_manifest(&self.http, video_id, &vd).await {
+            Ok((url, duration_ms, loudness_db)) => {
+                return Ok(ResolvedStream {
+                    url,
+                    user_agent: innertube::UA.to_owned(),
+                    is_hls: true,
+                    is_dash: false,
+                    duration_ms,
+                    loudness_db,
+                    format_label: Some("AAC · HLS · YouTube Music".to_owned()),
+                    source_name: None,
+                });
+            }
             Err(_) => {
                 let fresh_vd = self.api.visitor_data(true).await?;
-                innertube::hls_manifest(&self.http, video_id, &fresh_vd).await?
+                match innertube::hls_manifest(&self.http, video_id, &fresh_vd).await {
+                    Ok((url, duration_ms, loudness_db)) => {
+                        return Ok(ResolvedStream {
+                            url,
+                            user_agent: innertube::UA.to_owned(),
+                            is_hls: true,
+                            is_dash: false,
+                            duration_ms,
+                            loudness_db,
+                            format_label: Some("AAC · HLS · YouTube Music".to_owned()),
+                            source_name: None,
+                        });
+                    }
+                    Err(e) => errs.push(e),
+                }
             }
-        };
-        Ok(ResolvedStream {
-            url,
-            user_agent: innertube::UA.to_owned(),
-            is_hls: true,
-            duration_ms,
-            loudness_db,
-        })
+        }
+
+        if signed_in_not_premium
+            && ytm::upload_entity(video_id).is_some()
+            && errs.iter().any(stream_unavailable)
+        {
+            anyhow::bail!("Uploaded songs require YouTube Music Premium");
+        }
+        Err(errs.pop().unwrap_or_else(|| anyhow::anyhow!("no playable audio stream for {video_id}")))
+    }
+
+    pub fn set_audio_sources(&self, list: Vec<sources::UserSource>, allow_downloads: bool) {
+        sources::set_list(list);
+        sources::set_downloads(allow_downloads);
+    }
+
+    pub async fn check_audio_source(&self, pasted: &str) -> Result<sources::UserSource, sources::AddError> {
+        sources::check(pasted).await
+    }
+
+    pub async fn test_audio_source(&self, url: &str) -> Result<(), sources::AddError> {
+        sources::test(url).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resolve_stream_for_track(
+        &self,
+        video_id: &str,
+        title: &str,
+        artists: &[String],
+        duration_secs: Option<u32>,
+        has_video: bool,
+        for_download: bool,
+        skip_custom_sources: bool,
+    ) -> anyhow::Result<ResolvedStream> {
+        let artists_clean: Vec<String> = artists
+            .iter()
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let title_clean = title.trim();
+        let uploaded_or_show = ytm::uploaded(video_id) || ytm::is_show(video_id);
+        let use_custom = !skip_custom_sources
+            && !has_video
+            && !uploaded_or_show
+            && !title_clean.is_empty()
+            && !artists_clean.is_empty()
+            && sources::enabled()
+            && (!for_download || sources::downloads());
+        if use_custom {
+            let purpose = if for_download {
+                sources::Purpose::Download
+            } else {
+                sources::Purpose::Play
+            };
+            if let Some(found) = sources::find_but(
+                title_clean,
+                &artists_clean,
+                duration_secs.filter(|&d| d > 0),
+                purpose,
+                |_| false,
+                Some(video_id),
+            )
+            .await
+            {
+                return Ok(ResolvedStream {
+                    url: found.url.clone(),
+                    user_agent: concat!("ytm-rs/", env!("CARGO_PKG_VERSION")).to_owned(),
+                    is_hls: false,
+                    is_dash: found.dash,
+                    duration_ms: found.duration.map(|d| u64::from(d) * 1000).unwrap_or(0),
+                    loudness_db: None,
+                    format_label: Some(sources::format_found_label(&found)),
+                    source_name: Some(found.source.clone()),
+                });
+            }
+        }
+        self.resolve_stream(video_id).await
     }
 
     pub async fn resolve_video_stream(&self, video_id: &str, max_height: u32) -> anyhow::Result<ResolvedVideoStream> {
+        self.resolve_video_stream_inner(video_id, max_height, false).await
+    }
+
+    pub async fn resolve_video_hls_stream(&self, video_id: &str, max_height: u32) -> anyhow::Result<ResolvedVideoStream> {
+        self.resolve_video_stream_inner(video_id, max_height, true).await
+    }
+
+    async fn resolve_video_stream_inner(&self, video_id: &str, max_height: u32, force_hls: bool) -> anyhow::Result<ResolvedVideoStream> {
         let vd = self.api.visitor_data(false).await?;
         let vf = match innertube::video_formats(&self.http, video_id, &vd).await {
             Ok(v) => v,
@@ -535,7 +706,7 @@ impl CoreEngine {
 
         // Prefer HLS when available for Auto or any height it covers (avoids googlevideo progressive
         // throttling/1 MiB cutoff and enables native ABR), unless an explicit higher adaptive variant is needed.
-        let prefer_hls = should_prefer_hls(max_height, vf.hls_master_url.is_some(), best_hls_h, picked_h);
+        let prefer_hls = force_hls || should_prefer_hls(max_height, vf.hls_master_url.is_some(), best_hls_h, picked_h);
         if !prefer_hls
             && let Some(vs) = picked
             && let Some(resolved) = self.build_adaptive_video_stream(video_id, vs, &vf, &available_heights).await
@@ -557,6 +728,10 @@ impl CoreEngine {
                 loudness_db: vf.loudness_db,
                 available_heights,
             });
+        }
+
+        if force_hls {
+            anyhow::bail!("no HLS video stream available for {video_id}");
         }
 
         if let Some(vs) = picked
@@ -1073,9 +1248,34 @@ impl CoreEngine {
 
     // ------------------------------------------------------------ pages & search
 
-    /// The page a music.youtube.com address stands for (deep links and shares).
-    pub async fn resolve_link(&self, url: &str) -> anyhow::Result<Option<model::Target>> {
-        ytm::resolve(&self.api, url).await
+    /// The page or search a shared/opened link stands for (YouTube Music + Spotify/Apple/Shazam/TikTok).
+    pub async fn resolve_link(&self, url: &str) -> anyhow::Result<Option<LinkResolution>> {
+        match link::parse(url) {
+            Some(link::Link::Elsewhere(item)) => {
+                let found = elsewhere::find(&self.api, &item, self.signed_in()).await?;
+                Ok(found.map(|res| match res {
+                    elsewhere::ResolvedLink::Song(track) => LinkResolution::Target(model::Target::Song(track)),
+                    elsewhere::ResolvedLink::Page(target) => LinkResolution::Target(target),
+                    elsewhere::ResolvedLink::Search(q) => LinkResolution::Search(q),
+                    elsewhere::ResolvedLink::Transfer(id) => LinkResolution::Search(id),
+                }))
+            }
+            Some(link::Link::Page(target)) => Ok(Some(LinkResolution::Target(target))),
+            Some(link::Link::Song { id, .. }) => Ok(ytm::song(&self.api, &id, self.signed_in())
+                .await?
+                .map(|t| LinkResolution::Target(model::Target::Song(t)))),
+            Some(link::Link::Resolve(u)) => Ok(ytm::resolve(&self.api, &u).await?.map(LinkResolution::Target)),
+            Some(link::Link::SpotifyPlaylist(_)) => Ok(None),
+            None => Ok(ytm::resolve(&self.api, url).await?.map(LinkResolution::Target)),
+        }
+    }
+
+    pub async fn playlist_suggestions(&self, token: &str, refresh: bool) -> anyhow::Result<ytm::SuggestedSongs> {
+        ytm::playlist_suggestions(&self.api, token, refresh).await
+    }
+
+    pub async fn public_like_count(&self, video_id: &str) -> anyhow::Result<Option<u64>> {
+        heatmap::fetch(&self.http, video_id).await.map(|info| info.likes)
     }
 
     /// A song's credits, as "View song credits" shows them (empty for videos/uploads).
@@ -1155,9 +1355,34 @@ impl CoreEngine {
     }
 
     /// Romanization and translation for lyric lines (desktop `Req::LyricsExtras`).
-    pub async fn lyrics_extras(&self, cache_key: &str, lines: Vec<String>, lang: Option<&str>, target: &str) -> Option<translate::Extras> {
-        self.translate.extras(cache_key, &lines, lang, target).await
+    pub async fn lyrics_extras(&self, cache_key: &str, lines: Vec<String>, lang: Option<&str>, target: &str, translate: bool) -> Option<translate::Extras> {
+        self.translate.extras(cache_key, &lines, lang, target, translate).await
     }
+}
+
+fn format_stream_label(opus: bool, bitrate_bps: Option<u64>, size: u64, duration_ms: u64, premium: bool) -> String {
+    let codec = if opus { "Opus" } else { "AAC" };
+    let origin = if premium { "Premium" } else { "YouTube Music" };
+    let kbps = bitrate_bps
+        .map(|b| (b + 500) / 1000)
+        .or_else(|| (size > 0 && duration_ms > 0).then(|| (size * 8) / duration_ms))
+        .filter(|&k| k > 0);
+    match kbps {
+        Some(k) => format!("{codec} · {k} kbps · {origin}"),
+        None => format!("{codec} · {origin}"),
+    }
+}
+
+fn stream_unavailable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<innertube::Refused>().is_some_and(|r| {
+        matches!(r.status.as_str(), "UNPLAYABLE" | "ERROR")
+            && (r.reason.contains("not available") || r.reason.contains("unavailable"))
+    }) || e.chain().any(|c| {
+        let m = c.to_string();
+        m.contains("Video unavailable")
+            || m.contains("This video is not available")
+            || m.contains("This video is unavailable")
+    })
 }
 
 /// New albums by charting or preferred artists, deduped, at most 16 (desktop
@@ -1189,10 +1414,14 @@ fn speed_dial_target(kind: &str, id: &str) -> model::Target {
 }
 
 /// Normalization gain in dB for a stream YouTube measured [loudness_db] dB from its
-/// -14 LUFS target: Normal brings it to target, Quiet 5 dB under it, boosting at most
-/// 6 dB (desktop `Normalize`, `src/audio.rs`).
-pub fn normalization_gain_db(loudness_db: f32, quiet: bool) -> f32 {
-    let offset = if quiet { -5.0 } else { 0.0 };
+/// -14 LUFS target: Loud aims 3 dB above, Normal at target, Quiet 5 dB under, boosting at
+/// most 6 dB (desktop `Normalize`, `src/audio.rs`).
+pub fn normalization_gain_db(loudness_db: f32, level: &str) -> f32 {
+    let offset = match level {
+        "loud" => 3.0,
+        "quiet" => -5.0,
+        _ => 0.0,
+    };
     (offset - loudness_db).min(6.0)
 }
 
@@ -1286,12 +1515,15 @@ mod tests {
 
     #[test]
     fn normalization_gain_matches_desktop_levels() {
-        // Loudness is dB from YouTube's -14 LUFS target; Normal aims at it, Quiet 5 dB
-        // under, boosting at most 6 dB (desktop `Normalize` in src/audio.rs).
-        assert!((normalization_gain_db(7.29, false) + 7.29).abs() < 1e-4);
-        assert!((normalization_gain_db(-4.0, false) - 4.0).abs() < 1e-4);
-        assert_eq!(normalization_gain_db(-15.0, false), 6.0);
-        assert!((normalization_gain_db(-4.0, true) + 1.0).abs() < 1e-4);
-        assert!((normalization_gain_db(7.29, true) + 12.29).abs() < 1e-4);
+        // Loudness is dB from YouTube's -14 LUFS target; Loud +3, Normal 0, Quiet -5,
+        // boosting at most 6 dB (desktop `Normalize` in src/audio.rs).
+        assert!((normalization_gain_db(7.29, "normal") + 7.29).abs() < 1e-4);
+        assert!((normalization_gain_db(-4.0, "normal") - 4.0).abs() < 1e-4);
+        assert_eq!(normalization_gain_db(-15.0, "normal"), 6.0);
+        assert!((normalization_gain_db(-4.0, "quiet") + 1.0).abs() < 1e-4);
+        assert!((normalization_gain_db(7.29, "quiet") + 12.29).abs() < 1e-4);
+        assert!((normalization_gain_db(6.5, "loud") + 3.5).abs() < 1e-4);
+        assert!((normalization_gain_db(1.0, "loud") - 2.0).abs() < 1e-4);
+        assert_eq!(normalization_gain_db(-5.0, "loud"), 6.0);
     }
 }

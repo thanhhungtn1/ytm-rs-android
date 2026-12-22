@@ -230,6 +230,15 @@ object AutoLibrary {
             browsable = true,
             playable = true,
         )
+        FfiTargetKind.SEARCH -> AutoEntry(
+            mediaId = moodId(card.targetId),
+            title = card.title,
+            subtitle = card.subtitle.takeIf { it.isNotBlank() },
+            artworkUrl = card.thumbUrl,
+            type = AutoEntryType.PLAYLIST,
+            browsable = false,
+            playable = false,
+        )
     }
 
     fun syntheticTrack(

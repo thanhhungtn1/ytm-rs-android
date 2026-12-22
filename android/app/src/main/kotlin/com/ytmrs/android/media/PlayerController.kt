@@ -18,7 +18,9 @@ import androidx.media3.common.VideoSize
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.ytmrs.android.auth.SessionStore
 import com.ytmrs.android.core.YtmRepository
+import com.ytmrs.android.history.ListeningHistoryStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +95,14 @@ data class PlaybackState(
     val downloaded: Boolean = false,
     /** Bumped whenever the downloads index changes (UI refreshes badges/lists). */
     val downloadedVersion: Int = 0,
+    /** Audio codec/bitrate label resolved for the current song stream. */
+    val audioFormatLabel: String? = null,
+    /** Name of the custom audio source serving this song, or null for YouTube Music. */
+    val activeSourceName: String? = null,
+    /** Public like count from watch metadata, when available. */
+    val publicLikeCount: ULong? = null,
+    /** Whether speed/EQ/pitch/reverb overrides are saved specifically for this song. */
+    val isSoundRemembered: Boolean = false,
 ) {
     val currentTrack: FfiTrack?
         get() = queue.getOrNull(currentIndex)
@@ -157,6 +167,20 @@ class PlayerController private constructor(
     private var playGeneration: Long = 0L
     private var currentVideoIsHls: Boolean = false
     private var currentHlsHeights: Set<Int> = emptySet()
+    private var videoRecoveryGen: Long = -1L
+    private var videoRecoveryStage: Int = 0
+    @Volatile private var audioSourcesVersion: Long = 0L
+    @Volatile private var audioSourceRecoveryGen: Long = -1L
+    @Volatile private var sponsorSegmentsVideoId: String? = null
+    private val historyStore = ListeningHistoryStore.get(appContext)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val historyDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val historyLock = Any()
+    private var historyRowId: Long? = null
+    private var historyHeardMs: Long = 0L
+    private var historyLastSavedMs: Long = 0L
+    private var historyPlayedOut: Boolean = false
+    private var historyLastTickRealtimeMs: Long = 0L
     private var lastPreviousPressAtMs: Long = 0L
     private var uiObservingPosition: Boolean = false
     // True while the timeline was set by an outside controller (Android Auto):
@@ -251,6 +275,9 @@ class PlayerController private constructor(
             }
 
             currentVideoIsHls = nextVideoStream?.isHls ?: false
+            videoRecoveryGen = -1L
+            videoRecoveryStage = 0
+            audioSourceRecoveryGen = -1L
             val streamHeights = nextVideoStream?.availableHeights
                 ?.map { it.toInt() }
                 ?.filter { it > 0 }
@@ -259,12 +286,16 @@ class PlayerController private constructor(
                 .orEmpty()
             currentHlsHeights = if (currentVideoIsHls) streamHeights.toSet() else emptySet()
 
-            val cachedAudio = streamCache[nextTrack.id]?.second
+            val cachedAudio = streamCache["${nextTrack.id}@v$audioSourcesVersion@any"]?.second
+                ?: streamCache[nextTrack.id]?.second
             val durMs = when {
                 nextVideoStream != null && nextVideoStream.durationMs > 0uL -> nextVideoStream.durationMs.toLong()
                 cachedAudio != null && cachedAudio.durationMs > 0uL -> cachedAudio.durationMs.toLong()
                 else -> (nextTrack.durationSecs ?: 0u).toLong() * 1000L
             }
+
+            // Natural transition out of the previous track: count it as finished cleanly.
+            markHistoryPlayedOut()
 
             _state.update { state ->
                 state.copy(
@@ -284,6 +315,10 @@ class PlayerController private constructor(
                     error = null,
                     rating = null,
                     canvasClipUrl = null,
+                    audioFormatLabel = if (nextMode == MediaSourceMode.Video) null else cachedAudio?.formatLabel,
+                    activeSourceName = if (nextMode == MediaSourceMode.Video) null else cachedAudio?.sourceName,
+                    publicLikeCount = null,
+                    isSoundRemembered = nextTrack.id in repository.sessionStore.getSongSoundOverrides(),
                 )
             }
             _positionMs.value = 0L
@@ -291,6 +326,9 @@ class PlayerController private constructor(
 
             launchArtAndLyrics(generation, nextTrack)
             onTrackStarted(generation, nextTrack, nextMode)
+            if (nextMode == MediaSourceMode.Video) {
+                ensureSponsorSegmentsForVideo(generation, nextTrack.id)
+            }
             scheduleNextTrackPrequeue(generation)
         }
 
@@ -331,6 +369,135 @@ class PlayerController private constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val cur = _state.value
+            val track = cur.currentTrack
+            val mediaId = cur.activeMediaId
+            if (cur.isShowingVideo && track != null && mediaId != null) {
+                val generation = playGeneration
+                if (videoRecoveryGen != generation) {
+                    videoRecoveryGen = generation
+                    videoRecoveryStage = 0
+                }
+                if (videoRecoveryStage < 2) {
+                    val stage = videoRecoveryStage++
+                    val wasHls = currentVideoIsHls
+                    val resumePosMs = (controller?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
+                    val wasPlaying = (controller?.isPlaying ?: false) || cur.isPlaying || cur.isBuffering
+                    _state.update { it.copy(isBuffering = true, error = null) }
+                    switchJob?.cancel()
+                    switchJob = scope.launch {
+                        transitionWakeLock.withLock {
+                            if (generation != playGeneration) return@withLock
+                            val mc = controller?.takeIf { it.isConnected } ?: awaitController()
+                            if (mc == null) {
+                                if (generation == playGeneration) {
+                                    _state.update {
+                                        it.copy(
+                                            isBuffering = false,
+                                            isPlaying = false,
+                                            videoSwitching = false,
+                                            error = error.localizedMessage ?: "Playback failed",
+                                        )
+                                    }
+                                }
+                                return@withLock
+                            }
+                            videoStreamCache.keys
+                                .filter { it.startsWith("$mediaId@") }
+                                .forEach { videoStreamCache.remove(it) }
+                            val cap = effectiveCapHeight()
+                            val hlsFallback = if (stage == 0 && !wasHls) {
+                                repository.resolveVideoHlsStream(mediaId, cap)
+                            } else {
+                                null
+                            }
+                            val recovered = if (hlsFallback != null && hlsFallback.isSuccess) {
+                                hlsFallback
+                            } else {
+                                repository.resolveVideoStream(mediaId, cap)
+                            }
+                            if (generation != playGeneration) return@withLock
+                            recovered.fold(
+                                onSuccess = { stream ->
+                                    startResolvedVideo(mc, mediaId, track, stream, startPosMs = resumePosMs, playNow = wasPlaying)
+                                    scheduleNextTrackPrequeue(generation)
+                                },
+                                onFailure = {
+                                    _state.update {
+                                        it.copy(
+                                            isBuffering = false,
+                                            isPlaying = false,
+                                            videoSwitching = false,
+                                            error = error.localizedMessage ?: "Playback failed",
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    return
+                }
+            }
+            if (!cur.isShowingVideo && track != null && mediaId != null &&
+                cur.activeSourceName != null && audioSourceRecoveryGen != playGeneration
+            ) {
+                val generation = playGeneration
+                audioSourceRecoveryGen = generation
+                val resumePosMs = (controller?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
+                val wasPlaying = (controller?.isPlaying ?: false) || cur.isPlaying || cur.isBuffering
+                _state.update { it.copy(isBuffering = true, error = null) }
+                switchJob?.cancel()
+                switchJob = scope.launch {
+                    transitionWakeLock.withLock {
+                        if (generation != playGeneration) return@withLock
+                        val mc = controller?.takeIf { it.isConnected } ?: awaitController()
+                        if (mc == null) {
+                            if (generation == playGeneration) {
+                                _state.update {
+                                    it.copy(
+                                        isBuffering = false,
+                                        isPlaying = false,
+                                        error = error.localizedMessage ?: "Playback failed",
+                                    )
+                                }
+                            }
+                            return@withLock
+                        }
+                        val fallback = resolveCachedOrFetch(mediaId)
+                        if (generation != playGeneration) return@withLock
+                        fallback.fold(
+                            onSuccess = { stream ->
+                                StreamHeaders.put(stream.url, stream.userAgent)
+                                applyLoudness(stream.loudnessDb)
+                                val durMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else cur.durationMs
+                                _state.update {
+                                    it.copy(
+                                        durationMs = durMs,
+                                        audioFormatLabel = stream.formatLabel,
+                                        activeSourceName = stream.sourceName,
+                                        error = null,
+                                    )
+                                }
+                                mc.setMediaItem(buildAudioMediaItem(mediaId, track, stream), resumePosMs)
+                                syncPlayerRepeatMode(mc, _state.value.repeatMode)
+                                mc.prepare()
+                                if (wasPlaying) mc.play()
+                                scheduleNextTrackPrequeue(generation)
+                            },
+                            onFailure = {
+                                _state.update {
+                                    it.copy(
+                                        isBuffering = false,
+                                        isPlaying = false,
+                                        error = error.localizedMessage ?: "Playback failed",
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+                return
+            }
             _state.update {
                 it.copy(
                     isBuffering = false,
@@ -707,20 +874,17 @@ class PlayerController private constructor(
     private fun skipNextNow() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
+        val hidden = repository.sessionStore.getHiddenSongs()
         if (cur.shuffle && cur.queue.size > 1) {
-            val candidates = cur.queue.indices.filter { it != cur.currentIndex }
-            val nextIdx = candidates.random()
+            val nextIdx = findShuffledPlayableIndex(cur.queue, cur.currentIndex, hidden)
             _state.update { it.copy(currentIndex = nextIdx) }
             startTrackAt(nextIdx)
             return
         }
-        val nextIdx = cur.currentIndex + 1
-        if (nextIdx < cur.queue.size) {
+        val nextIdx = findNextPlayableIndex(cur.queue, cur.currentIndex, cur.repeatMode, hidden)
+        if (nextIdx != null) {
             _state.update { it.copy(currentIndex = nextIdx) }
             startTrackAt(nextIdx)
-        } else if (cur.repeatMode == RepeatMode.All) {
-            _state.update { it.copy(currentIndex = 0) }
-            startTrackAt(0)
         } else {
             if (!repository.sessionStore.getAutoplay()) return
             val seed = cur.currentTrack ?: return
@@ -730,7 +894,10 @@ class PlayerController private constructor(
                 transitionWakeLock.withLock {
                     val radio = repository.fetchRadio(seed.id).getOrNull().orEmpty()
                     val latest = _state.value
-                    val filtered = radio.filter { r -> latest.queue.none { q -> q.id == r.id } }
+                    val currentHidden = repository.sessionStore.getHiddenSongs()
+                    val filtered = radio.filter { r ->
+                        r.id !in currentHidden && latest.queue.none { q -> q.id == r.id }
+                    }
                     if (filtered.isNotEmpty()) {
                         val targetIdx = latest.queue.size
                         val newQueue = latest.queue + filtered
@@ -944,6 +1111,7 @@ class PlayerController private constructor(
         current.copy(
             sourceName = source.sourceName,
             syncKind = source.syncKind,
+            language = source.language,
             lines = source.lines,
             providerKey = source.providerKey,
             // Picking another source is a view choice, not a save: only the saved
@@ -966,19 +1134,30 @@ class PlayerController private constructor(
     /** Fill in romanization/translation the chosen source didn't ship (desktop LyricsExtras). */
     private fun maybeApplyLyricsExtras(generation: Long, track: FfiTrack, lyrics: FfiLyricsResult) {
         val store = repository.sessionStore
-        if (!store.getLyricsRomanization() && !store.getLyricsTranslation()) return
+        val needRoman = store.getLyricsRomanization()
+        val allowTranslate = store.getLyricsTranslation() &&
+            SessionStore.shouldTranslateLyrics(lyrics.language, store.getLyricsSkipLanguages())
+        if (!allowTranslate && lyrics.lines.any { !it.translated.isNullOrBlank() }) {
+            _state.update { state ->
+                val cur = state.lyrics ?: return@update state
+                if (cur.providerKey != lyrics.providerKey) return@update state
+                state.copy(lyrics = cur.copy(lines = cur.lines.map { it.copy(translated = null) }))
+            }
+        }
+        if (!needRoman && !allowTranslate) return
         val needsExtras = lyrics.lines.any { line ->
             !line.instrumental && line.text.isNotBlank() &&
-                ((store.getLyricsRomanization() && line.romanized.isNullOrBlank()) ||
-                    (store.getLyricsTranslation() && line.translated.isNullOrBlank()))
+                ((needRoman && line.romanized.isNullOrBlank()) ||
+                    (allowTranslate && line.translated.isNullOrBlank()))
         }
         if (!needsExtras) return
         scope.launch {
             val extras = repository.fetchLyricsExtras(
                 cacheKey = "${track.id}_${lyrics.providerKey}",
                 lines = lyrics.lines.map { it.text },
-                lang = null,
+                lang = lyrics.language,
                 target = store.getLyricsTargetLanguage(),
+                translate = allowTranslate,
             ).getOrNull() ?: return@launch
             if (generation != playGeneration) return@launch
             _state.update { state ->
@@ -988,12 +1167,32 @@ class PlayerController private constructor(
                     val extra = extras.getOrNull(idx)
                     line.copy(
                         romanized = extra?.roman?.takeIf { it.isNotBlank() } ?: line.romanized,
-                        translated = extra?.trans?.takeIf { it.isNotBlank() } ?: line.translated,
+                        translated = if (allowTranslate) {
+                            extra?.trans?.takeIf { it.isNotBlank() } ?: line.translated
+                        } else {
+                            null
+                        },
                     )
                 }
                 state.copy(lyrics = currentLyrics.copy(lines = merged))
             }
         }
+    }
+
+    /** Re-evaluates lyrics translation/romanization when lyrics language settings change. */
+    fun refreshLyricsExtrasForCurrentTrack() {
+        val track = _state.value.currentTrack ?: return
+        val current = _state.value.lyrics ?: return
+        val generation = playGeneration
+        val store = repository.sessionStore
+        val allowTranslate = store.getLyricsTranslation() &&
+            SessionStore.shouldTranslateLyrics(current.language, store.getLyricsSkipLanguages())
+        if (!allowTranslate) {
+            maybeApplyLyricsExtras(generation, track, current)
+            return
+        }
+        lyricsJob?.cancel()
+        lyricsJob = scope.launch { fetchLyricsIntoState(generation, track) }
     }
 
     // ---- ratings ----
@@ -1106,26 +1305,64 @@ class PlayerController private constructor(
             sendSoundCommand(0f)
             return
         }
-        val gainDb = repository.normalizationGainDb(loudnessDb, mode == "quiet")
+        val gainDb = repository.normalizationGainDb(loudnessDb, mode)
         normDownFactor = if (gainDb < 0f) Math.pow(10.0, gainDb / 20.0).toFloat() else 1f
         applyVolume()
         sendSoundCommand(if (gainDb > 0f) gainDb else 0f)
+    }
+
+    private fun globalSound(): SongSoundOverride {
+        val store = repository.sessionStore
+        return SongSoundOverride(
+            title = "",
+            artists = "",
+            eqEnabled = store.getEqEnabled(),
+            eqPreset = store.getEqPreset(),
+            speedPercent = store.getPlaybackSpeedPercent(),
+            keepPitch = store.getKeepPitch(),
+            transposeSemitones = store.getTransposeSemitones(),
+            reverbPreset = store.getReverbPreset(),
+        )
+    }
+
+    private fun activeSoundFor(trackId: String?): SongSoundOverride =
+        trackId?.let { repository.sessionStore.getSongSoundOverrides()[it] } ?: globalSound()
+
+    fun currentActiveSound(): SongSoundOverride =
+        activeSoundFor(_state.value.currentTrack?.id)
+
+    private fun updateActiveSound(transform: (SongSoundOverride) -> SongSoundOverride) {
+        val store = repository.sessionStore
+        val track = _state.value.currentTrack
+        val existing = track?.let { store.getSongSoundOverrides()[it.id] }
+        if (track != null && existing != null) {
+            val next = transform(existing).copy(title = track.title, artists = track.artists)
+            store.setSongSoundOverride(track.id, next)
+        } else {
+            val next = transform(globalSound())
+            store.setEqEnabled(next.eqEnabled)
+            store.setEqPreset(next.eqPreset)
+            store.setPlaybackSpeedPercent(next.speedPercent)
+            store.setKeepPitch(next.keepPitch)
+            store.setTransposeSemitones(next.transposeSemitones)
+            store.setReverbPreset(next.reverbPreset)
+        }
     }
 
     /** Tell the service its audio-session effects: normalization boost, EQ, reverb. */
     fun sendSoundCommand(normBoostDb: Float = lastNormBoostDb) {
         lastNormBoostDb = normBoostDb
         val mc = controller?.takeIf { it.isConnected } ?: return
-        val store = repository.sessionStore
+        val active = activeSoundFor(_state.value.currentTrack?.id)
         val bundle = Bundle().apply {
             putFloat(PlaybackService.KEY_NORM_BOOST_DB, normBoostDb)
-            putBoolean(PlaybackService.KEY_EQ_ENABLED, store.getEqEnabled())
-            putString(PlaybackService.KEY_EQ_PRESET, store.getEqPreset())
-            putString(PlaybackService.KEY_REVERB_PRESET, store.getReverbPreset())
+            putBoolean(PlaybackService.KEY_EQ_ENABLED, active.eqEnabled)
+            putString(PlaybackService.KEY_EQ_PRESET, active.eqPreset)
+            putString(PlaybackService.KEY_REVERB_PRESET, active.reverbPreset)
         }
         runCatching { mc.sendCustomCommand(PlaybackService.APPLY_SOUND_COMMAND, bundle) }
         // EQ headroom: turn down by the preset's largest boost, as desktop's limiter side.
-        val maxBoost = if (store.getEqEnabled()) SoundPresets.gainsFor(store.getEqPreset()).maxOrNull() ?: 0f else 0f
+        val maxBoost = if (active.eqEnabled) SoundPresets.gainsFor(active.eqPreset).maxOrNull() ?: 0f else 0f
         eqPreGainFactor = if (maxBoost > 0f) Math.pow(10.0, -maxBoost / 20.0).toFloat() else 1f
         applyVolume()
     }
@@ -1135,26 +1372,71 @@ class PlayerController private constructor(
     /** Speed, keep-pitch and transpose (desktop Settings › Speed and effects). */
     fun applySpeedEffects() {
         val mc = controller?.takeIf { it.isConnected } ?: return
-        val store = repository.sessionStore
-        val speed = store.getPlaybackSpeedPercent().coerceIn(25, 400) / 100f
-        val transposeFactor = Math.pow(2.0, store.getTransposeSemitones() / 12.0).toFloat()
-        val pitch = (if (store.getKeepPitch()) 1f else speed) * transposeFactor
+        val active = activeSoundFor(_state.value.currentTrack?.id)
+        val speed = active.speedPercent.coerceIn(25, 400) / 100f
+        val transposeFactor = Math.pow(2.0, active.transposeSemitones / 12.0).toFloat()
+        val pitch = (if (active.keepPitch) 1f else speed) * transposeFactor
         runCatching { mc.setPlaybackParameters(PlaybackParameters(speed, pitch)) }
     }
 
+    fun setEqEnabled(on: Boolean) {
+        updateActiveSound { it.copy(eqEnabled = on) }
+        sendSoundCommand()
+    }
+
+    fun setEqPreset(key: String) {
+        updateActiveSound { it.copy(eqPreset = key) }
+        sendSoundCommand()
+    }
+
+    fun setReverbPreset(key: String) {
+        updateActiveSound { it.copy(reverbPreset = key) }
+        sendSoundCommand()
+    }
+
     fun setSpeedPercent(percent: Int) {
-        repository.sessionStore.setPlaybackSpeedPercent(percent)
+        updateActiveSound { it.copy(speedPercent = percent.coerceIn(25, 400)) }
         applySpeedEffects()
     }
 
     fun setKeepPitch(on: Boolean) {
-        repository.sessionStore.setKeepPitch(on)
+        updateActiveSound { it.copy(keepPitch = on) }
         applySpeedEffects()
     }
 
     fun setTransposeSemitones(semitones: Int) {
-        repository.sessionStore.setTransposeSemitones(semitones.coerceIn(-12, 12))
+        updateActiveSound { it.copy(transposeSemitones = semitones.coerceIn(-12, 12)) }
         applySpeedEffects()
+    }
+
+    fun setRememberSoundForCurrentTrack(remember: Boolean) {
+        val track = _state.value.currentTrack ?: return
+        val store = repository.sessionStore
+        if (remember) {
+            val snap = activeSoundFor(track.id).copy(title = track.title, artists = track.artists)
+            store.setSongSoundOverride(track.id, snap)
+        } else {
+            store.setSongSoundOverride(track.id, null)
+        }
+        _state.update { it.copy(isSoundRemembered = remember) }
+        applySpeedEffects()
+        sendSoundCommand()
+    }
+
+    fun forgetSongSound(videoId: String) {
+        repository.sessionStore.setSongSoundOverride(videoId, null)
+        if (_state.value.currentTrack?.id == videoId) {
+            _state.update { it.copy(isSoundRemembered = false) }
+            applySpeedEffects()
+            sendSoundCommand()
+        }
+    }
+
+    fun forgetAllSongSounds() {
+        repository.sessionStore.clearSongSoundOverrides()
+        _state.update { it.copy(isSoundRemembered = false) }
+        applySpeedEffects()
+        sendSoundCommand()
     }
 
     // ---- sleep timer ----
@@ -1197,14 +1479,30 @@ class PlayerController private constructor(
     // ---- per-track start: reporting, segments, canvas, scrobble state ----
 
     private fun onTrackStarted(generation: Long, track: FfiTrack, sourceMode: MediaSourceMode) {
-        _state.update { it.copy(downloaded = downloadsStore().isCompleted(track.id)) }
+        val remembered = track.id in repository.sessionStore.getSongSoundOverrides()
+        _state.update {
+            it.copy(
+                downloaded = downloadsStore().isCompleted(track.id),
+                isSoundRemembered = remembered,
+            )
+        }
         transitionsSinceRadio++
         scrobbledThisTrack = false
         sponsorSegments = emptyList()
+        sponsorSegmentsVideoId = null
         normDownFactor = 1f
         lastNormBoostDb = 0f
+        applySpeedEffects()
         sendSoundCommand(0f)
         applyVolume()
+        restartHistoryForTrack(track)
+        scope.launch {
+            repository.fetchPublicLikeCount(track.id).onSuccess { count ->
+                if (generation == playGeneration) {
+                    _state.update { it.copy(publicLikeCount = count) }
+                }
+            }
+        }
         reportJob?.cancel()
         reportJob = scope.launch {
             repository.beginPlayReport(track.id)
@@ -1225,33 +1523,124 @@ class PlayerController private constructor(
                 }
             }
         }
-        if (repository.sessionStore.getSkipNonMusic() && sourceMode == MediaSourceMode.Video) {
-            scope.launch {
-                repository.fetchSegments(track.id).onSuccess { segments ->
-                    if (generation == playGeneration) sponsorSegments = segments
-                }
-            }
+        if (sourceMode == MediaSourceMode.Video) {
+            ensureSponsorSegmentsForVideo(generation, track.id)
         }
         saveResumeSnapshotSoon()
     }
 
-    /** Once a second while a track plays: SponsorBlock skips, sleep-at-song-end, scrobble. */
+    private fun ensureSponsorSegmentsForVideo(generation: Long, videoId: String) {
+        if (!repository.sessionStore.getSkipNonMusic()) return
+        if (sponsorSegmentsVideoId == videoId) return
+        sponsorSegmentsVideoId = videoId
+        sponsorSegments = emptyList()
+        scope.launch {
+            repository.fetchSegments(videoId).onSuccess { segments ->
+                if (generation == playGeneration && _state.value.activeMediaId == videoId) {
+                    sponsorSegments = segments
+                }
+            }
+        }
+    }
+
+    private fun restartHistoryForTrack(track: FfiTrack) {
+        val prevRow: Long?
+        val prevHeard: Long
+        val prevEnd: String
+        synchronized(historyLock) {
+            prevRow = historyRowId
+            prevHeard = historyHeardMs
+            prevEnd = if (historyPlayedOut) "done" else "changed"
+            historyRowId = null
+            historyHeardMs = 0L
+            historyLastSavedMs = 0L
+            historyPlayedOut = false
+            historyLastTickRealtimeMs = SystemClock.elapsedRealtime()
+        }
+        val keep = repository.sessionStore.getKeepHistory()
+        scope.launch(historyDispatcher) {
+            prevRow?.let { runCatching { historyStore.finishPlay(it, prevHeard, prevEnd) } }
+            if (keep) {
+                val id = runCatching { historyStore.beginPlay(track, account = null) }.getOrNull()
+                if (id != null) {
+                    synchronized(historyLock) {
+                        if (_state.value.currentTrack?.id == track.id && historyRowId == null) {
+                            historyRowId = id
+                        } else {
+                            // Track changed before insert returned: remove stale open row.
+                            runCatching { historyStore.dropPlay(id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun markHistoryPlayedOut() {
+        synchronized(historyLock) {
+            historyPlayedOut = true
+        }
+    }
+
+    fun onKeepHistoryChanged(enabled: Boolean) {
+        if (enabled) return
+        val rowToDrop: Long?
+        synchronized(historyLock) {
+            rowToDrop = historyRowId
+            historyRowId = null
+            historyHeardMs = 0L
+            historyLastSavedMs = 0L
+            historyPlayedOut = false
+        }
+        if (rowToDrop != null) {
+            scope.launch(historyDispatcher) {
+                runCatching { historyStore.dropPlay(rowToDrop) }
+            }
+        }
+    }
+
+    /** Once a second while a track plays: SponsorBlock skips, sleep-at-song-end, scrobble, history. */
     private fun tickTrackExtras(posMs: Long) {
         val state = _state.value
         val track = state.currentTrack ?: return
         val durationMs = state.durationMs
+        val nowElapsed = SystemClock.elapsedRealtime()
+        var rowToSave: Long? = null
+        var heardToSave = 0L
+        synchronized(historyLock) {
+            val prevTick = historyLastTickRealtimeMs
+            historyLastTickRealtimeMs = nowElapsed
+            if (state.isPlaying && prevTick > 0L) {
+                val delta = (nowElapsed - prevTick).coerceIn(0L, 2_000L)
+                historyHeardMs += delta
+                val row = historyRowId
+                if (row != null && historyHeardMs - historyLastSavedMs >= 30_000L) {
+                    historyLastSavedMs = historyHeardMs
+                    rowToSave = row
+                    heardToSave = historyHeardMs
+                }
+            }
+        }
+        if (rowToSave != null) {
+            scope.launch(historyDispatcher) {
+                runCatching { historyStore.updateHeard(rowToSave!!, heardToSave) }
+            }
+        }
         if (state.sleepAtSongEnd && durationMs > 0 && posMs >= durationMs - 300L) {
             _state.update { it.copy(sleepAtSongEnd = false) }
             fadePause()
             return
         }
         if (sponsorSegments.isNotEmpty() && state.isShowingVideo && durationMs > 0) {
-            val posSecs = (posMs - (state.videoCounterpart?.offsetMs ?: 0L)).coerceAtLeast(0L) / 1000.0
+            val posSecs = posMs.coerceAtLeast(0L) / 1000.0
             val seg = sponsorSegments.firstOrNull {
                 posSecs >= it.startSecs && posSecs < it.endSecs &&
                     repository.segmentFits(it.videoDurationSecs, durationMs / 1000.0)
             }
             if (seg != null) {
+                if (seg.endSecs >= (durationMs / 1000.0) - 1.0) {
+                    markHistoryPlayedOut()
+                }
                 seekTo(((seg.endSecs + 0.25) * 1000).toLong())
                 return
             }
@@ -1275,7 +1664,7 @@ class PlayerController private constructor(
                         ).put(
                             "track_metadata",
                             JSONObject()
-                                .put("track_name", track.title)
+                                .put("track_name", repository.scrobbleTitle(track.title))
                                 .put("artist_name", track.artists)
                                 .put("release_name", track.album ?: "")
                                 .put("additional_info", JSONObject().put("listening_from", "ytm-rs-android")),
@@ -1465,9 +1854,14 @@ class PlayerController private constructor(
                 rating = null,
                 canvasClipUrl = null,
                 error = null,
+                audioFormatLabel = null,
+                publicLikeCount = null,
+                isSoundRemembered = track.id in repository.sessionStore.getSongSoundOverrides(),
             )
         }
         _positionMs.value = positionMs
+        applySpeedEffects()
+        sendSoundCommand()
         launchArtAndLyrics(generation, track)
         val mc = awaitController() ?: return
         if (generation != playGeneration) return
@@ -1485,12 +1879,18 @@ class PlayerController private constructor(
             false
         }
         if (!prepared) {
-            resolveCachedOrFetch(track.id).onSuccess { stream ->
+            resolveTrackAudioCachedOrFetch(track).onSuccess { stream ->
                 if (generation != playGeneration) return@onSuccess
                 StreamHeaders.put(stream.url, stream.userAgent)
                 mc.setMediaItem(buildAudioMediaItem(track.id, track, stream), positionMs)
                 mc.prepare()
-                _state.update { it.copy(durationMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else it.durationMs) }
+                _state.update {
+                    it.copy(
+                        durationMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else it.durationMs,
+                        audioFormatLabel = stream.formatLabel,
+                        activeSourceName = stream.sourceName,
+                    )
+                }
             }
         }
         // Paused, where it was left: nothing plays until the listener asks.
@@ -1596,7 +1996,11 @@ class PlayerController private constructor(
                         }
                         return@withLock
                     }
-                    val res = resolveCachedOrFetch(targetSongId)
+                    val res = if (!track.hasVideo || targetSongId == track.id) {
+                        resolveTrackAudioCachedOrFetch(track)
+                    } else {
+                        resolveCachedOrFetch(targetSongId)
+                    }
                     if (generation != playGeneration) return@withLock
                     res.fold(
                         onSuccess = { stream ->
@@ -1609,6 +2013,8 @@ class PlayerController private constructor(
                                     sourceMode = MediaSourceMode.Song,
                                     activeMediaId = targetSongId,
                                     durationMs = durMs,
+                                    audioFormatLabel = stream.formatLabel,
+                                    activeSourceName = stream.sourceName,
                                     videoSwitching = false,
                                     error = null,
                                 )
@@ -1638,8 +2044,10 @@ class PlayerController private constructor(
     }
 
     private fun handleTrackEnded() {
+        markHistoryPlayedOut()
         val cur = _state.value
         if (cur.repeatMode == RepeatMode.One) {
+            cur.currentTrack?.let { restartHistoryForTrack(it) }
             seekTo(0L)
             controller?.play()
         } else {
@@ -1689,11 +2097,18 @@ class PlayerController private constructor(
                 error = null,
                 rating = null,
                 canvasClipUrl = null,
+                audioFormatLabel = null,
+                publicLikeCount = null,
+                isSoundRemembered = track.id in repository.sessionStore.getSongSoundOverrides(),
             )
         }
         _positionMs.value = 0L
         currentVideoIsHls = false
         currentHlsHeights = emptySet()
+        videoRecoveryGen = -1L
+        videoRecoveryStage = 0
+        audioSourceRecoveryGen = -1L
+        _state.update { it.copy(activeSourceName = null) }
 
         launchArtAndLyrics(generation, track)
         onTrackStarted(generation, track, initialMode)
@@ -1726,7 +2141,7 @@ class PlayerController private constructor(
                 val streamResult = if (completedDownload) {
                     Result.success(downloadedPlaceholderStream(track))
                 } else {
-                    resolveCachedOrFetch(track.id)
+                    resolveTrackAudioCachedOrFetch(track)
                 }
                 if (generation != playGeneration) return@withLock
 
@@ -1737,7 +2152,13 @@ class PlayerController private constructor(
                         val item = buildAudioMediaItem(track.id, track, stream)
                         val durMs = if (stream.durationMs > 0uL) stream.durationMs.toLong()
                         else (track.durationSecs ?: 0u).toLong() * 1000L
-                        _state.update { it.copy(durationMs = durMs) }
+                        _state.update {
+                            it.copy(
+                                durationMs = durMs,
+                                audioFormatLabel = stream.formatLabel,
+                                activeSourceName = stream.sourceName,
+                            )
+                        }
 
                         mc.setMediaItem(item)
                         syncPlayerRepeatMode(mc, _state.value.repeatMode)
@@ -1843,6 +2264,7 @@ class PlayerController private constructor(
         if (snapshot.repeatMode == RepeatMode.One) return
 
         prefetchJob = scope.launch {
+            val hidden = repository.sessionStore.getHiddenSongs()
             val smartDue = snapshot.shuffle && repository.sessionStore.getSmartShuffle() &&
                 transitionsSinceRadio >= 3 && transitionsSinceRadio > 0
             val targetIdx: Int = if (snapshot.shuffle && snapshot.queue.size > 1 && smartDue) {
@@ -1850,21 +2272,25 @@ class PlayerController private constructor(
                 val radio = repository.fetchRadio(currentTrack.id).getOrNull().orEmpty()
                 if (generation != playGeneration) return@launch
                 val latest = _state.value
-                val fresh = radio.firstOrNull { r -> latest.queue.none { q -> q.id == r.id } }
+                val currentHidden = repository.sessionStore.getHiddenSongs()
+                val fresh = radio.firstOrNull { r ->
+                    r.id !in currentHidden && latest.queue.none { q -> q.id == r.id }
+                }
                 if (fresh != null) {
                     val appendedIdx = latest.queue.size
                     _state.update { it.copy(queue = latest.queue + fresh) }
                     appendedIdx
                 } else {
-                    latest.queue.indices.filter { it != latest.currentIndex }.random()
+                    findShuffledPlayableIndex(latest.queue, latest.currentIndex, currentHidden)
                 }
             } else if (snapshot.shuffle && snapshot.queue.size > 1) {
-                snapshot.queue.indices.filter { it != snapshot.currentIndex }.random()
+                findShuffledPlayableIndex(snapshot.queue, snapshot.currentIndex, hidden)
             } else {
-                val sequentialIdx = decideNextPrequeueIndex(
-                    queueSize = snapshot.queue.size,
+                val sequentialIdx = findNextPlayableIndex(
+                    queue = snapshot.queue,
                     currentIndex = snapshot.currentIndex,
                     repeatMode = snapshot.repeatMode,
+                    hidden = hidden,
                 )
                 if (sequentialIdx != null) {
                     sequentialIdx
@@ -1873,7 +2299,10 @@ class PlayerController private constructor(
                     val radio = repository.fetchRadio(currentTrack.id).getOrNull().orEmpty()
                     if (generation != playGeneration) return@launch
                     val latest = _state.value
-                    val filtered = radio.filter { r -> latest.queue.none { q -> q.id == r.id } }
+                    val currentHidden = repository.sessionStore.getHiddenSongs()
+                    val filtered = radio.filter { r ->
+                        r.id !in currentHidden && latest.queue.none { q -> q.id == r.id }
+                    }
                     if (filtered.isEmpty()) return@launch
                     val appendedIdx = latest.queue.size
                     _state.update { it.copy(queue = latest.queue + filtered) }
@@ -1901,7 +2330,7 @@ class PlayerController private constructor(
                     resolvedVideoStream = stream
                     buildVideoMediaItem(nextTrack.id, nextTrack, stream)
                 } else {
-                    val audioStream = resolveCachedOrFetch(nextTrack.id).getOrNull() ?: return@launch
+                    val audioStream = resolveTrackAudioCachedOrFetch(nextTrack).getOrNull() ?: return@launch
                     if (generation != playGeneration) return@launch
                     StreamHeaders.put(audioStream.url, audioStream.userAgent)
                     buildAudioMediaItem(nextTrack.id, nextTrack, audioStream)
@@ -1910,7 +2339,7 @@ class PlayerController private constructor(
                 val audioStream = if (nextCompleted) {
                     downloadedPlaceholderStream(nextTrack)
                 } else {
-                    resolveCachedOrFetch(nextTrack.id).getOrNull() ?: return@launch
+                    resolveTrackAudioCachedOrFetch(nextTrack).getOrNull() ?: return@launch
                 }
                 if (generation != playGeneration) return@launch
                 StreamHeaders.put(audioStream.url, audioStream.userAgent)
@@ -1932,10 +2361,13 @@ class PlayerController private constructor(
     private fun buildAudioMediaItem(mediaId: String, track: FfiTrack, stream: FfiResolvedStream): MediaItem =
         MediaItem.Builder()
             .setMediaId(mediaId)
-            .setCustomCacheKey(mediaId)
             .setUri(stream.url)
             .apply {
+                if (!stream.isDash && !stream.isHls && stream.sourceName == null) {
+                    setCustomCacheKey(mediaId)
+                }
                 if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+                else if (stream.isDash) setMimeType(MimeTypes.APPLICATION_MPD)
             }
             .setMediaMetadata(
                 MediaMetadata.Builder()
@@ -2008,11 +2440,14 @@ class PlayerController private constructor(
                 currentVideoHeight = stream.height.toInt(),
                 availableVideoHeights = if (streamHeights.isNotEmpty()) streamHeights else state.availableVideoHeights,
                 durationMs = durMs,
+                audioFormatLabel = null,
+                activeSourceName = null,
                 videoSwitching = false,
                 error = null,
             )
         }
         _positionMs.value = startPosMs
+        ensureSponsorSegmentsForVideo(playGeneration, mediaId)
         prefetchJob?.cancel()
         queuedNextIndex = null
         queuedNextVideoStream = null
@@ -2032,6 +2467,35 @@ class PlayerController private constructor(
         } else {
             fallback
         }
+
+    fun clearStreamCaches() {
+        streamCache.clear()
+        videoStreamCache.clear()
+    }
+
+    fun onAudioSourcesChanged() {
+        audioSourcesVersion++
+        streamCache.clear()
+    }
+
+    private suspend fun resolveTrackAudioCachedOrFetch(
+        track: FfiTrack,
+        skipCustomSources: Boolean = false,
+    ): Result<FfiResolvedStream> {
+        val cacheKey = "${track.id}@v$audioSourcesVersion@${if (skipCustomSources) "yt" else "any"}"
+        val now = System.currentTimeMillis()
+        val cached = streamCache[cacheKey]
+        if (cached != null && now - cached.first < 20 * 60_000L) {
+            return Result.success(cached.second)
+        }
+        return repository.resolveStreamForTrack(
+            track = track,
+            forDownload = false,
+            skipCustomSources = skipCustomSources,
+        ).onSuccess { resolved ->
+            streamCache[cacheKey] = now to resolved
+        }
+    }
 
     private suspend fun resolveCachedOrFetch(videoId: String): Result<FfiResolvedStream> {
         val now = System.currentTimeMillis()
@@ -2076,6 +2540,16 @@ class PlayerController private constructor(
     }
 
     fun release() {
+        val rowToFinish: Long?
+        val heardToFinish: Long
+        synchronized(historyLock) {
+            rowToFinish = historyRowId
+            heardToFinish = historyHeardMs
+            historyRowId = null
+        }
+        if (rowToFinish != null) {
+            runCatching { historyStore.finishPlay(rowToFinish, heardToFinish, "quit") }
+        }
         if (PlaybackService.transportBridge === transportBridge) {
             PlaybackService.transportBridge = null
         }
@@ -2124,6 +2598,34 @@ internal fun decideNextPrequeueIndex(
     currentIndex + 1 < queueSize -> currentIndex + 1
     repeatMode == RepeatMode.All -> 0
     else -> null
+}
+
+internal fun findNextPlayableIndex(
+    queue: List<FfiTrack>,
+    currentIndex: Int,
+    repeatMode: RepeatMode,
+    hidden: Set<String>,
+): Int? {
+    if (queue.isEmpty() || currentIndex !in queue.indices) return null
+    for (idx in (currentIndex + 1) until queue.size) {
+        if (queue[idx].id !in hidden) return idx
+    }
+    if (repeatMode == RepeatMode.All) {
+        for (idx in 0..currentIndex) {
+            if (queue[idx].id !in hidden) return idx
+        }
+    }
+    return null
+}
+
+internal fun findShuffledPlayableIndex(
+    queue: List<FfiTrack>,
+    currentIndex: Int,
+    hidden: Set<String>,
+): Int {
+    val preferred = queue.indices.filter { it != currentIndex && queue[it].id !in hidden }
+    if (preferred.isNotEmpty()) return preferred.random()
+    return queue.indices.filter { it != currentIndex }.random()
 }
 
 internal enum class SkipPreviousAction {

@@ -1,11 +1,15 @@
 package com.ytmrs.android
 
+import com.ytmrs.android.auth.SessionStore
 import com.ytmrs.android.core.CreditPart
 import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.core.splitCredit
+import com.ytmrs.android.ui.components.formatDurationMs
+import com.ytmrs.android.ui.components.formatDurationSeconds
 import com.ytmrs.android.ui.mergeMadePlaylists
 import com.ytmrs.android.ui.parsePlaylistImport
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.ytm_android_ffi.FfiCard
@@ -149,5 +153,36 @@ class TextFormattersTest {
         val after = mergeMadePlaylists(listOf(playlistCard("LM")), madeOld, now + 121_000L)
         assertEquals(listOf("LM"), after.map { it.title })
         assertTrue(madeOld.isEmpty())
+    }
+
+    @Test
+    fun durationFormatting_usesHoursWhenHourOrMore() {
+        assertEquals("", formatDurationSeconds(null))
+        assertEquals("0:00", formatDurationSeconds(0u))
+        assertEquals("1:05", formatDurationSeconds(65u))
+        assertEquals("59:59", formatDurationSeconds(3599u))
+        assertEquals("1:00:00", formatDurationSeconds(3600u))
+        assertEquals("1:01:01", formatDurationSeconds(3661u))
+        assertEquals("2:02:05", formatDurationSeconds(7325u))
+
+        assertEquals("0:00", formatDurationMs(0L))
+        assertEquals("1:05", formatDurationMs(65_000L))
+        assertEquals("59:59", formatDurationMs(3_599_000L))
+        assertEquals("1:00:00", formatDurationMs(3_600_000L))
+        assertEquals("2:02:05", formatDurationMs(7_325_000L))
+    }
+
+    @Test
+    fun lyricsSkipLanguages_matchesBaseTagsAndLegacyCodes() {
+        assertEquals("he", SessionStore.normalizeLangBase("iw-IL"))
+        assertEquals("id", SessionStore.normalizeLangBase("IN_ID"))
+        assertEquals("zh", SessionStore.normalizeLangBase("zh-Hant-TW"))
+
+        val skip = setOf("en", "he", "zh")
+        assertTrue(SessionStore.shouldTranslateLyrics(null, skip))
+        assertFalse(SessionStore.shouldTranslateLyrics("en-US", skip))
+        assertFalse(SessionStore.shouldTranslateLyrics("iw-IL", skip))
+        assertFalse(SessionStore.shouldTranslateLyrics("zh-Hans", skip))
+        assertTrue(SessionStore.shouldTranslateLyrics("ja", skip))
     }
 }

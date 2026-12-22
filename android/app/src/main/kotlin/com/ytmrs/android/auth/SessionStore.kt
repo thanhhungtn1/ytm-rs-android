@@ -178,6 +178,142 @@ class SessionStore(context: Context) {
     fun setDownloadsOnMobileData(v: Boolean) = prefs.edit().putBoolean(KEY_DOWNLOADS_MOBILE, v).apply()
     fun getAutoUpdate(): Boolean = prefs.getBoolean(KEY_AUTO_UPDATE, true)
     fun setAutoUpdate(v: Boolean) = prefs.edit().putBoolean(KEY_AUTO_UPDATE, v).apply()
+    fun getPremiumOverride(): Boolean = prefs.getBoolean(KEY_PREMIUM_OVERRIDE, false)
+    fun setPremiumOverride(v: Boolean) = prefs.edit().putBoolean(KEY_PREMIUM_OVERRIDE, v).apply()
+
+    fun getLyricsRomanizedOnly(): Boolean = prefs.getBoolean(KEY_LYRICS_ROMANIZED_ONLY, false)
+    fun setLyricsRomanizedOnly(v: Boolean) = prefs.edit().putBoolean(KEY_LYRICS_ROMANIZED_ONLY, v).apply()
+
+    fun getLyricsSkipLanguages(): Set<String> =
+        prefs.getStringSet(KEY_LYRICS_SKIP_LANGUAGES, emptySet())
+            ?.mapNotNull { normalizeLangBase(it) }
+            ?.toSet()
+            ?: emptySet()
+
+    fun setLyricsSkipLanguages(langs: Set<String>) {
+        val clean = langs.mapNotNull { normalizeLangBase(it) }.toSet()
+        prefs.edit().putStringSet(KEY_LYRICS_SKIP_LANGUAGES, clean).apply()
+    }
+
+    fun getHiddenSongs(): Set<String> =
+        prefs.getStringSet(KEY_HIDDEN_SONGS, emptySet())?.toSet() ?: emptySet()
+
+    fun setSongHidden(videoId: String, hidden: Boolean) {
+        val updated = getHiddenSongs().toMutableSet()
+        if (hidden) updated.add(videoId) else updated.remove(videoId)
+        prefs.edit().putStringSet(KEY_HIDDEN_SONGS, updated).apply()
+    }
+
+    fun clearHiddenSongs() {
+        prefs.edit().remove(KEY_HIDDEN_SONGS).apply()
+    }
+
+    fun getSongSoundOverrides(): Map<String, com.ytmrs.android.media.SongSoundOverride> {
+        val raw = prefs.getString(KEY_SONG_SOUNDS, null) ?: return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            val map = linkedMapOf<String, com.ytmrs.android.media.SongSoundOverride>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val item = obj.optJSONObject(id) ?: continue
+                map[id] = com.ytmrs.android.media.SongSoundOverride(
+                    title = item.optString("title", id),
+                    artists = item.optString("artists", ""),
+                    eqEnabled = item.optBoolean("eqEnabled", false),
+                    eqPreset = item.optString("eqPreset", "flat"),
+                    speedPercent = item.optInt("speedPercent", 100).coerceIn(25, 400),
+                    keepPitch = item.optBoolean("keepPitch", true),
+                    transposeSemitones = item.optInt("transposeSemitones", 0).coerceIn(-12, 12),
+                    reverbPreset = item.optString("reverbPreset", "off"),
+                )
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun setSongSoundOverride(videoId: String, entry: com.ytmrs.android.media.SongSoundOverride?) {
+        val updated = getSongSoundOverrides().toMutableMap()
+        if (entry == null) updated.remove(videoId) else updated[videoId] = entry
+        if (updated.isEmpty()) {
+            prefs.edit().remove(KEY_SONG_SOUNDS).apply()
+            return
+        }
+        val obj = org.json.JSONObject()
+        for ((id, item) in updated) {
+            obj.put(
+                id,
+                org.json.JSONObject()
+                    .put("title", item.title)
+                    .put("artists", item.artists)
+                    .put("eqEnabled", item.eqEnabled)
+                    .put("eqPreset", item.eqPreset)
+                    .put("speedPercent", item.speedPercent)
+                    .put("keepPitch", item.keepPitch)
+                    .put("transposeSemitones", item.transposeSemitones)
+                    .put("reverbPreset", item.reverbPreset),
+            )
+        }
+        prefs.edit().putString(KEY_SONG_SOUNDS, obj.toString()).apply()
+    }
+
+    fun clearSongSoundOverrides() {
+        prefs.edit().remove(KEY_SONG_SOUNDS).apply()
+    }
+
+    fun getKeepHistory(): Boolean = prefs.getBoolean(KEY_KEEP_HISTORY, true)
+    fun setKeepHistory(v: Boolean) = prefs.edit().putBoolean(KEY_KEEP_HISTORY, v).apply()
+
+    fun getDownloadFromSources(): Boolean = prefs.getBoolean(KEY_DOWNLOAD_FROM_SOURCES, false)
+    fun setDownloadFromSources(v: Boolean) = prefs.edit().putBoolean(KEY_DOWNLOAD_FROM_SOURCES, v).apply()
+
+    fun getAudioSources(): List<uniffi.ytm_android_ffi.FfiAudioSource> {
+        val raw = prefs.getString(KEY_AUDIO_SOURCES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = obj.optString("url").takeIf { it.isNotBlank() } ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optString("name", id)
+                    val host = obj.optString("host").ifBlank {
+                        runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+                    }
+                    add(
+                        uniffi.ytm_android_ffi.FfiAudioSource(
+                            url = url,
+                            name = name,
+                            id = id,
+                            enabled = obj.optBoolean("enabled", true),
+                            allowDownloads = obj.optBoolean("allowDownloads", false),
+                            host = host,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun setAudioSources(list: List<uniffi.ytm_android_ffi.FfiAudioSource>) {
+        if (list.isEmpty()) {
+            prefs.edit().putString(KEY_AUDIO_SOURCES, "[]").apply()
+            return
+        }
+        val arr = JSONArray()
+        for (item in list) {
+            arr.put(
+                org.json.JSONObject()
+                    .put("url", item.url)
+                    .put("name", item.name)
+                    .put("id", item.id)
+                    .put("enabled", item.enabled)
+                    .put("allowDownloads", item.allowDownloads)
+                    .put("host", item.host),
+            )
+        }
+        prefs.edit().putString(KEY_AUDIO_SOURCES, arr.toString()).apply()
+    }
 
     fun getChannelPageId(): String? =
         prefs.getString(KEY_CHANNEL_PAGE_ID, null)?.trim()?.takeIf { it.isNotEmpty() }
@@ -285,7 +421,7 @@ class SessionStore(context: Context) {
         prefs.edit().putString(KEY_RECENT_SEARCHES, arr.toString()).apply()
     }
 
-    private companion object {
+    companion object {
         const val FILE_NAME = "ytmrs_secure_store"
         const val FALLBACK_NAME = "ytmrs_store"
         const val KEY_GOOGLE_COOKIE = "google_cookie"
@@ -349,9 +485,36 @@ class SessionStore(context: Context) {
         const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
         const val KEY_DOWNLOADS_MOBILE = "downloads_on_mobile_data"
         const val KEY_AUTO_UPDATE = "auto_update"
+        const val KEY_PREMIUM_OVERRIDE = "premium_override"
+        const val KEY_LYRICS_ROMANIZED_ONLY = "lyric_romanized_only"
+        const val KEY_LYRICS_SKIP_LANGUAGES = "lyric_skip_languages"
+        const val KEY_HIDDEN_SONGS = "hidden_songs"
+        const val KEY_SONG_SOUNDS = "song_sound_overrides"
+
+        fun normalizeLangBase(code: String?): String? {
+            val raw = code?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            val base = raw.split('-', '_').firstOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+            return when (base) {
+                "iw" -> "he"
+                "in" -> "id"
+                "ji" -> "yi"
+                else -> base
+            }
+        }
+
+        fun shouldTranslateLyrics(
+            lyricsLang: String?,
+            skipLanguages: Set<String>,
+        ): Boolean {
+            val base = normalizeLangBase(lyricsLang) ?: return true
+            return skipLanguages.none { normalizeLangBase(it) == base }
+        }
         const val KEY_RESUME_SNAPSHOT = "resume_snapshot"
         const val KEY_CHANNEL_PAGE_ID = "channel_page_id"
         const val KEY_RECENT_SEARCHES = "recent_searches"
+        const val KEY_KEEP_HISTORY = "keep_listening_history"
+        const val KEY_AUDIO_SOURCES = "audio_sources_json"
+        const val KEY_DOWNLOAD_FROM_SOURCES = "download_from_sources"
         const val MAX_RECENT_SEARCHES = 20
 
         fun createPrefs(context: Context): SharedPreferences =

@@ -28,8 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Notifications
@@ -94,6 +96,7 @@ import com.ytmrs.android.ui.mergeSearchSuggestions
 import com.ytmrs.android.ui.components.YtmErrorRetry
 import com.ytmrs.android.ui.components.YtmExportDialog
 import com.ytmrs.android.ui.components.sharePlaylistExport
+import com.ytmrs.android.ui.components.shareTextExport
 import com.ytmrs.android.ui.components.YtmLoadingCenter
 import com.ytmrs.android.ui.components.YtmMediaCard
 import com.ytmrs.android.ui.components.YtmMoodChipsRow
@@ -110,6 +113,7 @@ import com.ytmrs.android.updater.UpdateState
 import com.ytmrs.android.updater.updateNotesVersion
 import com.ytmrs.android.updater.updateStatusText
 import com.ytmrs.android.core.compactCount
+import com.ytmrs.android.history.ListeningHistoryStore
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
 import com.ytmrs.android.voice.VoiceLanguageOption
 import uniffi.ytm_android_ffi.FfiCard
@@ -1576,6 +1580,71 @@ private fun CollectionScreenBody(
                 },
             )
         }
+        if (col.owned && !col.isAlbum && (ui.playlistSuggestions.isNotEmpty() || ui.playlistSuggestionsLoading || !col.suggestionsToken.isNullOrBlank())) {
+            item(key = "suggestions-header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Suggested songs",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = YtmTokens.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { vm.refreshPlaylistSuggestions() },
+                        enabled = !ui.playlistSuggestionsLoading,
+                    ) {
+                        Text(
+                            text = if (ui.playlistSuggestionsLoading) "Loading..." else "Refresh",
+                            color = accent,
+                        )
+                    }
+                }
+            }
+            if (ui.playlistSuggestionsLoading && ui.playlistSuggestions.isEmpty()) {
+                item(key = "suggestions-loading") {
+                    Text(
+                        text = "Finding suggestions...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtmTokens.TextDim,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = ui.playlistSuggestions,
+                    key = { idx, track -> "suggestion-${track.id}-$idx" },
+                ) { idx, track ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        YtmTrackRow(
+                            track = track,
+                            isPlayingThis = playback.currentTrack?.id == track.id,
+                            accent = accent,
+                            onClick = { vm.playTracksAndOpenNowPlaying(ui.playlistSuggestions, idx) },
+                            downloaded = track.id in ui.downloadedIds,
+                            onMoreClick = { vm.openTrackMenu(track) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { vm.addSuggestedToPlaylist(col.id, track) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddCircle,
+                                contentDescription = "Add to playlist",
+                                tint = accent,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showExport) {
@@ -2089,6 +2158,14 @@ private fun SettingsScreenBody(
                             Text("Sign out", color = YtmTokens.Text)
                         }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsToggleRow(
+                        title = "My account has YouTube Music Premium",
+                        subtitle = "Use the built-in signed-in player if your membership isn't recognized automatically",
+                        checked = ui.premiumOverride,
+                        accent = accent,
+                        onCheckedChange = vm::setPremiumOverride,
+                    )
                 } else {
                     Text(
                         text = "Sign in to access your feed, playlists, and library.",
@@ -2230,6 +2307,12 @@ private fun SettingsScreenBody(
                     onCheckedChange = vm::setLyricsRomanization,
                 )
                 SettingsToggleRow(
+                    title = "Romanized lines only",
+                    checked = ui.lyricsRomanizedOnly,
+                    accent = accent,
+                    onCheckedChange = vm::setLyricsRomanizedOnly,
+                )
+                SettingsToggleRow(
                     title = "Translation",
                     checked = ui.lyricsTranslation,
                     accent = accent,
@@ -2244,6 +2327,43 @@ private fun SettingsScreenBody(
                     accent = accent,
                     onSelect = { code -> if (code != null) vm.setLyricsTargetLanguage(code) },
                 )
+                if (ui.contentLanguageOptions.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Skip translation for", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
+                    Text(
+                        "Languages you understand won't be translated.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtmTokens.TextFaint,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val langOptions = remember(ui.contentLanguageOptions) {
+                        ui.contentLanguageOptions.distinctBy {
+                            com.ytmrs.android.auth.SessionStore.normalizeLangBase(it.code) ?: it.code
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(langOptions, key = { it.code }) { opt ->
+                            val base = com.ytmrs.android.auth.SessionStore.normalizeLangBase(opt.code)
+                            val selected = base != null && base in ui.lyricsSkipLanguages
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
+                                    .border(1.dp, if (selected) accent else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
+                                    .clickable { vm.toggleLyricsSkipLanguage(opt.code) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = opt.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        color = if (selected) Color.Black else YtmTokens.Text,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 SettingsToggleRow(
                     title = "NetEase lyrics",
@@ -2387,6 +2507,24 @@ private fun SettingsScreenBody(
                     accent = accent,
                     onCheckedChange = vm::setRestrictedMode,
                 )
+                if (ui.hiddenSongs.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Hidden songs (${ui.hiddenSongs.size})",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = YtmTokens.Text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = vm::unhideAllSongs) {
+                            Text("Unhide all", color = accent)
+                        }
+                    }
+                }
             }
         }
 
@@ -2434,11 +2572,12 @@ private fun SettingsScreenBody(
                 SongInfoPickerRow(
                     title = "Volume normalization",
                     currentLabel = when (ui.normalization) {
+                        "loud" -> "Loud"
                         "quiet" -> "Quiet"
                         "off" -> "Off"
                         else -> "Normal"
                     },
-                    options = listOf("off" to "Off", "normal" to "Normal", "quiet" to "Quiet"),
+                    options = listOf("off" to "Off", "normal" to "Normal", "loud" to "Loud", "quiet" to "Quiet"),
                     selectedCode = ui.normalization,
                     accent = accent,
                     onSelect = { code -> vm.setNormalization(code ?: "normal") },
@@ -2504,6 +2643,164 @@ private fun SettingsScreenBody(
                     selectedCode = ui.reverbPreset,
                     accent = accent,
                     onSelect = { code -> vm.setReverbPreset(code ?: "off") },
+                )
+                if (ui.rememberedSongSounds.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Remembered songs (${ui.rememberedSongSounds.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = YtmTokens.TextDim,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = vm::forgetAllSongSounds) {
+                            Text("Forget all", color = accent)
+                        }
+                    }
+                    ui.rememberedSongSounds.forEach { (id, ov) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ov.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = YtmTokens.Text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (ov.artists.isNotBlank()) {
+                                    Text(
+                                        text = ov.artists,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = YtmTokens.TextDim,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { vm.forgetSongSound(id) }) {
+                                Text("Forget", color = YtmTokens.TextDim)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SettingsCard {
+                Text(text = "Audio sources", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Optional add-on servers checked before YouTube Music. The app comes with none.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YtmTokens.TextFaint,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                ui.audioSources.forEachIndexed { idx, src ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = src.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = YtmTokens.Text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = src.host,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = YtmTokens.TextDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (idx > 0) {
+                                IconButton(onClick = { vm.moveAudioSource(idx, -1) }) {
+                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", tint = YtmTokens.TextDim)
+                                }
+                            }
+                            if (idx < ui.audioSources.lastIndex) {
+                                IconButton(onClick = { vm.moveAudioSource(idx, 1) }) {
+                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", tint = YtmTokens.TextDim)
+                                }
+                            }
+                            IconButton(onClick = { vm.removeAudioSource(idx) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Remove source", tint = YtmTokens.TextDim)
+                            }
+                            Switch(
+                                checked = src.enabled,
+                                onCheckedChange = { vm.toggleAudioSourceEnabled(idx) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = accent, checkedTrackColor = accent.copy(alpha = 0.4f)),
+                            )
+                        }
+                        if (src.allowDownloads && ui.downloadFromSources) {
+                            Text(
+                                text = "Allows offline downloads",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = YtmTokens.TextFaint,
+                            )
+                        }
+                    }
+                }
+                var newSourceUrl by remember { mutableStateOf("") }
+                var sourceError by remember { mutableStateOf<String?>(null) }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newSourceUrl,
+                        onValueChange = {
+                            newSourceUrl = it
+                            sourceError = null
+                        },
+                        placeholder = { Text("https://source.example") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        enabled = !ui.addingAudioSource && newSourceUrl.isNotBlank(),
+                        onClick = {
+                            vm.addAudioSource(newSourceUrl) { res ->
+                                res.fold(
+                                    onSuccess = {
+                                        newSourceUrl = ""
+                                        sourceError = null
+                                    },
+                                    onFailure = { err ->
+                                        sourceError = err.localizedMessage ?: "Couldn't add source"
+                                    },
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                    ) {
+                        Text(if (ui.addingAudioSource) "Adding…" else "Add")
+                    }
+                }
+                sourceError?.let { err ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF6B6B))
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "Download from sources",
+                    checked = ui.downloadFromSources,
+                    accent = accent,
+                    onCheckedChange = vm::setDownloadFromSources,
+                )
+                Text(
+                    text = "DASH streams are played only and skipped when saving offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YtmTokens.TextFaint,
                 )
             }
         }
@@ -2796,6 +3093,60 @@ private fun SettingsScreenBody(
                     accent = accent,
                     onCheckedChange = vm::setDownloadsOnMobileData,
                 )
+            }
+        }
+
+        item {
+            SettingsCard {
+                val historyContext = LocalContext.current
+                Text(text = "Listening history", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Kept locally on this device only (SQLite), never uploaded.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YtmTokens.TextFaint,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "Keep listening history",
+                    checked = ui.keepListeningHistory,
+                    accent = accent,
+                    onCheckedChange = vm::setKeepListeningHistory,
+                )
+                val summary = ui.historySummary
+                Text(
+                    text = "${summary.countedPlays} plays · ${ListeningHistoryStore.formatListeningDuration(summary.totalHeardMs)} · ${summary.uniqueSongs} songs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YtmTokens.TextDim,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        vm.exportListeningHistory { res ->
+                            res.fold(
+                                onSuccess = { (count, jsonl) ->
+                                    if (count == 0) {
+                                        vm.showToast("No listening history to export")
+                                    } else {
+                                        shareTextExport(
+                                            context = historyContext,
+                                            fileName = "ytm-history.jsonl",
+                                            mime = "application/x-ndjson",
+                                            chooserTitle = "Export listening history",
+                                            contents = jsonl,
+                                        )
+                                    }
+                                },
+                                onFailure = { err -> vm.showToast(err.localizedMessage ?: "Export failed") },
+                            )
+                        }
+                    }) {
+                        Text("Export JSONL")
+                    }
+                    OutlinedButton(onClick = vm::clearListeningHistory) {
+                        Text("Clear history", color = Color(0xFFFF6B6B))
+                    }
+                }
             }
         }
 

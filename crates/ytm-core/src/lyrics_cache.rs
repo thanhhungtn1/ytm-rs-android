@@ -5,7 +5,6 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +87,7 @@ impl DiskCache {
     pub fn load_custom(&self, video_id: &str) -> Option<LyricsSet> {
         let path = self.custom_file(video_id)?;
         let bytes = std::fs::read(&path).ok()?;
-        match decode_custom(&bytes) {
+        match decode::<CustomEntry>(&bytes) {
             Some(e) if e.version == CUSTOM_VERSION && e.video_id == video_id => Some(e.set),
             _ => {
                 log::warn!("lyrics custom: {video_id} unreadable or from another version, kept but not used");
@@ -106,14 +105,8 @@ impl DiskCache {
     pub fn save_custom(&self, video_id: &str, set: &LyricsSet) -> anyhow::Result<()> {
         let path = self.custom_file(video_id).ok_or_else(|| anyhow::anyhow!("invalid video id"))?;
         let entry = CustomEntry { version: CUSTOM_VERSION, video_id: video_id.to_owned(), set: set.clone() };
-        let bytes = encode_custom(&entry).ok_or_else(|| anyhow::anyhow!("failed to encode custom lyrics"))?;
-        std::fs::create_dir_all(&self.custom_dir)?;
-        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&tmp, &bytes)?;
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })?;
+        let bytes = encode(&entry).ok_or_else(|| anyhow::anyhow!("failed to encode custom lyrics"))?;
+        crate::cache::write_atomic(&path, &bytes)?;
         log::info!("lyrics custom: saved {video_id} ({} sources, {} bytes)", set.sources.len(), bytes.len());
         Ok(())
     }
@@ -132,7 +125,7 @@ impl DiskCache {
     pub fn load(&self, video_id: &str, netease: bool, now: u64) -> Option<LyricsSet> {
         let path = self.file(video_id, netease)?;
         let bytes = std::fs::read(&path).ok()?;
-        let entry = match decode(&bytes) {
+        let entry = match decode::<Entry>(&bytes) {
             Some(e) if e.version == VERSION && e.video_id == video_id && e.netease == netease => e,
             // A file of another version or that doesn't read is no use to anyone.
             _ => {
@@ -148,9 +141,7 @@ impl DiskCache {
             return None;
         }
         // Its modified time is when it was last used, which is what the sweep trims by.
-        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-            let _ = f.set_modified(SystemTime::now());
-        }
+        crate::cache::touch(&path);
         Some(entry.set)
     }
 
@@ -159,17 +150,8 @@ impl DiskCache {
         let Some(path) = self.file(video_id, netease) else { return };
         let entry = Entry { version: VERSION, saved: now, video_id: video_id.to_owned(), netease, set: set.clone() };
         let Some(bytes) = encode(&entry) else { return };
-        let result = std::fs::create_dir_all(&self.dir).and_then(|_| {
-            // Written whole beside it and moved in, so a crash leaves no half an entry.
-            // Named for this write alone: a download and a play can store one song at once.
-            static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-            std::fs::write(&tmp, &bytes)?;
-            std::fs::rename(&tmp, &path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-        });
-        match result {
+        // A download and a play can store one song at once.
+        match crate::cache::write_atomic(&path, &bytes) {
             Ok(()) => log::info!("lyrics cache: wrote {video_id} ({} sources, {} bytes)", set.sources.len(), bytes.len()),
             Err(e) => log::warn!("lyrics cache: couldn't write {video_id}: {e}"),
         }
@@ -185,73 +167,26 @@ impl DiskCache {
     }
 
     fn sweep_to(&self, now: u64, cap: u64) {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
-        let mut kept = Vec::new();
-        for e in rd.flatten() {
-            let path = e.path();
-            let Ok(meta) = e.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".json.gz") {
-                // A leftover of a write that never finished.
-                if name.ends_with(".tmp") {
-                    let _ = std::fs::remove_file(&path);
-                }
-                continue;
-            }
-            let expired = std::fs::read(&path).ok().and_then(|b| decode(&b)).is_none_or(|en| {
+        let (evicted, total) = crate::cache::trim(&self.dir, ".json.gz", cap, |path, _| {
+            std::fs::read(path).ok().and_then(|b| decode::<Entry>(&b)).is_none_or(|en| {
                 let ttl = if en.set.sources.is_empty() { self.ttl_none } else { self.ttl_found };
                 en.version != VERSION || now.saturating_sub(en.saved) >= ttl
-            });
-            if expired {
-                let _ = std::fs::remove_file(&path);
-                continue;
-            }
-            kept.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), path));
+            })
+        });
+        if evicted > 0 {
+            log::info!("lyrics cache: evicted {evicted} least recently used entries, {total} bytes left");
         }
-        let mut total: u64 = kept.iter().map(|k| k.1).sum();
-        if total <= cap {
-            return;
-        }
-        kept.sort_by_key(|k| k.0);
-        let mut evicted = 0;
-        for (_, len, path) in kept {
-            if total <= cap {
-                break;
-            }
-            if std::fs::remove_file(&path).is_ok() {
-                total -= len;
-                evicted += 1;
-            }
-        }
-        log::info!("lyrics cache: evicted {evicted} least recently used entries, {total} bytes left");
     }
 }
 
-fn encode(e: &Entry) -> Option<Vec<u8>> {
+fn encode<T: Serialize>(e: &T) -> Option<Vec<u8>> {
     let json = serde_json::to_vec(e).ok()?;
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(&json).ok()?;
     gz.finish().ok()
 }
 
-fn decode(bytes: &[u8]) -> Option<Entry> {
-    let mut json = Vec::new();
-    flate2::read::GzDecoder::new(bytes).read_to_end(&mut json).ok()?;
-    serde_json::from_slice(&json).ok()
-}
-
-fn encode_custom(e: &CustomEntry) -> Option<Vec<u8>> {
-    let json = serde_json::to_vec(e).ok()?;
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(&json).ok()?;
-    gz.finish().ok()
-}
-
-fn decode_custom(bytes: &[u8]) -> Option<CustomEntry> {
+fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Option<T> {
     let mut json = Vec::new();
     flate2::read::GzDecoder::new(bytes).read_to_end(&mut json).ok()?;
     serde_json::from_slice(&json).ok()
@@ -261,16 +196,15 @@ fn decode_custom(bytes: &[u8]) -> Option<CustomEntry> {
 mod tests {
     use super::*;
     use crate::lyrics::{Line, Lyrics, Provider, Sync};
+    use std::time::SystemTime;
 
     const FOUND: u64 = 1000;
     const NONE: u64 = 100;
 
     fn cache(name: &str) -> DiskCache {
-        let dir = std::env::temp_dir().join(format!("ytm-rs-lyrics-cache-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        let custom = dir.join("custom");
-        let _ = std::fs::remove_dir_all(&custom);
-        DiskCache::new(dir, custom, FOUND, NONE)
+        let root = std::env::temp_dir().join(format!("ytm-rs-lyrics-cache-test-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        DiskCache::new(root.join("lyrics_cache"), root.join("lyrics_custom"), FOUND, NONE)
     }
 
     fn set(text: &str) -> LyricsSet {
@@ -389,24 +323,60 @@ mod tests {
         // Expired ones go whatever the cap.
         c.sweep_to(FOUND + 1, u64::MAX);
         assert!(!c.file("newest", false).unwrap().exists());
-        let _ = std::fs::remove_dir_all(&c.dir);
+        let _ = std::fs::remove_dir_all(c.dir.parent().unwrap());
     }
 
     #[test]
-    fn custom_lyrics_roundtrip_and_survive_the_sweep() {
-        let c = cache("custom");
-        assert!(!c.has_custom("song1"));
+    fn custom_lyrics_save_load_has_and_clear() {
+        let c = cache("custom-roundtrip");
+        assert!(!c.has_custom("track_1"));
+        assert!(c.load_custom("track_1").is_none());
+
+        c.save_custom("track_1", &set("custom line")).unwrap();
+        assert!(c.has_custom("track_1"));
+        assert_eq!(text(&c.load_custom("track_1").unwrap()), "custom line");
+
+        // Unsafe ids are rejected.
+        assert!(c.save_custom("../escape", &set("bad")).is_err());
+        assert!(!c.has_custom("../escape"));
+
+        c.clear_custom("track_1").unwrap();
+        assert!(!c.has_custom("track_1"));
+        // Clearing again (nothing saved) is not an error.
+        c.clear_custom("track_1").unwrap();
+        assert!(c.load_custom("track_1").is_none());
+        let _ = std::fs::remove_dir_all(c.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn sweep_does_not_delete_custom_lyrics() {
+        let c = cache("custom-survives-sweep");
+        c.store("cached", false, &set("auto"), 0);
+        c.save_custom("cached", &set("user chosen")).unwrap();
+
+        // Sweep with zero cap and far-future timestamp wipes the TTL/LRU cache...
+        c.sweep_to(FOUND + 10_000, 0);
+        assert!(c.load("cached", false, FOUND + 10_000).is_none());
+        assert!(!c.file("cached", false).unwrap().exists());
+
+        // ...while custom lyrics remain intact.
+        assert!(c.has_custom("cached"));
+        assert_eq!(text(&c.load_custom("cached").unwrap()), "user chosen");
+        let _ = std::fs::remove_dir_all(c.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_custom_entry_of_another_version_is_kept_not_read() {
+        let c = cache("custom-other-version");
+        let path = c.custom_file("song1").unwrap();
+        std::fs::create_dir_all(&c.custom_dir).unwrap();
+        let newer = CustomEntry { version: CUSTOM_VERSION + 1, video_id: "song1".to_owned(), set: set("from the future") };
+        std::fs::write(&path, encode(&newer).unwrap()).unwrap();
+
+        // Not read as if it were this version's...
         assert!(c.load_custom("song1").is_none());
-        c.save_custom("song1", &set("mine")).unwrap();
-        assert!(c.has_custom("song1"));
-        assert_eq!(text(&c.load_custom("song1").unwrap()), "mine");
-        // The sweep only trims `dir`: custom lyrics are never evicted or expired.
-        c.sweep_to(u64::MAX, 0);
-        assert!(c.has_custom("song1"));
-        c.clear_custom("song1").unwrap();
-        assert!(!c.has_custom("song1"));
-        c.clear_custom("song1").unwrap();
-        assert!(c.save_custom("../escape", &set("x")).is_err());
-        let _ = std::fs::remove_dir_all(&c.custom_dir);
+        // ...but still the user's, so it stays on disk.
+        assert!(path.is_file());
+        let _ = std::fs::remove_dir_all(c.dir.parent().unwrap());
     }
 }

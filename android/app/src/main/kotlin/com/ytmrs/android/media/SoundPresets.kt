@@ -52,3 +52,16 @@ object SoundPresets {
         "big-hall" to "Big hall",
     )
 }
+
+/** Per-song speed and audio effect overrides ("Remember for this song"). */
+data class SongSoundOverride(
+    val title: String,
+    val artists: String,
+    val eqEnabled: Boolean,
+    val eqPreset: String,
+    val speedPercent: Int,
+    val keepPitch: Boolean,
+    val transposeSemitones: Int,
+    val reverbPreset: String,
+)
+
