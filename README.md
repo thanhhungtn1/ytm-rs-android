@@ -61,8 +61,8 @@ The current Android release is [ytm-rs for Android 0.2.0](https://github.com/tha
 - **`ytm-rs-android-0.2.0.apk`** — one universal APK (`arm64-v8a` for most phones and TVs, `armeabi-v7a` for older devices, `x86_64` for emulators). Android 8.0 (API 26) or newer is required. Download it, allow installs from your browser or Files app if prompted, and open it.
 - **`ytm-rs-android-0.2.0.apk.sha256`** — the APK's SHA-256 checksum, for verifying your download.
 
-> [!WARNING]
-> Release APKs currently sign with a **debug key** (see the warning under [Building the Android app](#building-the-android-app)), because that is the current release signing configuration. Sideloading works fine, but they are not Play Store builds, and if the signing key changes between builds you may need to uninstall the old APK first. Built-in in-app update checks are included under **Settings › Updates**.
+> [!NOTE]
+> Release builds sign with `android/keystore.properties` locally or GitHub Secrets (`ANDROID_KEYSTORE_*`) in CI, falling back to the debug key when no release keystore is configured. Built-in in-app update checks are included under **Settings › Updates**. If you previously installed a debug-signed build, uninstall it once before switching to release-key builds.
 
 ## Android features
 
@@ -177,8 +177,8 @@ adb install -r -d app/build/outputs/apk/release/app-release.apk
 adb shell am start -n com.ytmrs.android/.MainActivity
 ```
 
-> [!WARNING]
-> The release build currently signs with the **debug key** (`signingConfig = signingConfigs.getByName("debug")` in `android/app/build.gradle.kts`). APKs are fine to sideload, but they are not Play Store-ready, and switching signing keys later means uninstalling first. Also judge performance on the **release** APK - a debuggable build is several times slower on TV hardware (e.g. Chromecast) and gives false "lag" readings.
+> [!NOTE]
+> When `android/keystore.properties` or `ANDROID_KEYSTORE_*` environment variables are configured, `:app:assembleRelease` signs with your release keystore; otherwise it falls back to the debug key (`signingConfigs.getByName("debug")` in `android/app/build.gradle.kts`). Judge performance on the **release** APK — a debuggable build is several times slower on TV hardware (e.g. Chromecast) and gives false "lag" readings.
 
 ### Tests
 
