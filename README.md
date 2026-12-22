@@ -56,13 +56,13 @@ The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream des
 
 ## Installing the Android app
 
-The current Android release is [ytm-rs for Android 0.1.0](https://github.com/thanhhungtn1/ytm-rs-android/releases/tag/android-v0.1.0) — or grab whatever is newest from [Releases](https://github.com/thanhhungtn1/ytm-rs-android/releases/latest):
+The current Android release is [ytm-rs for Android 0.2.0](https://github.com/thanhhungtn1/ytm-rs-android/releases/tag/android-v0.2.0) — or grab whatever is newest from [Releases](https://github.com/thanhhungtn1/ytm-rs-android/releases/latest):
 
-- **`ytm-rs-android-0.1.0.apk`** — one universal APK (`arm64-v8a` for most phones and TVs, `armeabi-v7a` for older devices, `x86_64` for emulators). Android 8.0 (API 26) or newer is required. Download it, allow installs from your browser or Files app if prompted, and open it.
-- **`ytm-rs-android-0.1.0.apk.sha256`** — the APK's SHA-256 checksum, for verifying your download.
+- **`ytm-rs-android-0.2.0.apk`** — one universal APK (`arm64-v8a` for most phones and TVs, `armeabi-v7a` for older devices, `x86_64` for emulators). Android 8.0 (API 26) or newer is required. Download it, allow installs from your browser or Files app if prompted, and open it.
+- **`ytm-rs-android-0.2.0.apk.sha256`** — the APK's SHA-256 checksum, for verifying your download.
 
 > [!WARNING]
-> Release APKs currently sign with a **debug key** (see the warning under [Building the Android app](#building-the-android-app)), because that is the current release signing configuration. Sideloading works fine, but they are not Play Store builds, and if the signing key changes between builds you may need to uninstall the old APK first. There is no Android auto-update yet — download the new APK over the old one.
+> Release APKs currently sign with a **debug key** (see the warning under [Building the Android app](#building-the-android-app)), because that is the current release signing configuration. Sideloading works fine, but they are not Play Store builds, and if the signing key changes between builds you may need to uninstall the old APK first. Built-in in-app update checks are included under **Settings › Updates**.
 
 ## Android features
 

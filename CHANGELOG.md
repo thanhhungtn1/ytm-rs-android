@@ -10,6 +10,55 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.2.0 (2026-12-22, tag android-v0.2.0)
+
+Feature and reliability release synced with [upstream ytm-rs](https://github.com/grapedjuice/ytm-rs) through `v0.5.0` (`6401346`), adding in-app updates, custom audio sources, local SQLite listening history, and playback/lyrics upgrades.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.2.0.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.2.0.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+> [!WARNING]
+> This APK is signed with the debug key, because that is the current
+> release signing configuration (`signingConfig = signingConfigs.getByName("debug")`
+> in `android/app/build.gradle.kts`). Sideloading works fine, but it is not
+> a Play Store build.
+
+Already have `0.1.0`? Open **Settings › Updates** (or install `ytm-rs-android-0.2.0.apk` directly over `0.1.0`). Starting with `0.2.0`, the built-in updater checks GitHub Releases automatically and downloads verified updates in-app.
+
+### New in 0.2.0
+
+- **In-app updates:** Automatic and manual update checks against GitHub
+  Releases (`android-v*` tags), SHA-256 verification, release notes in
+  Settings, and PackageInstaller handoff across phone and TV.
+- **Custom audio sources & DASH playback:** Optional user-configured audio
+  source add-ons (stored encrypted on-device) supporting FLAC and MPEG-DASH
+  streams (`Media3 DASH`), plus optional source downloads and automatic fallback
+  to YouTube Music if a custom stream fails.
+- **Local listening history:** On-device SQLite `history.db` recording plays,
+  heard time, counted/skipped status, crash recovery, summary stats, and JSON
+  Lines export (`Settings › Listening history`).
+- **Playback & sound upgrades:** **Loud** volume normalization preset, audio
+  codec/bitrate and source labels in **Song credits**, public like counts,
+  per-song speed/pitch/transpose/EQ/reverb memory, hide/unhide songs, and
+  `H:MM:SS` duration formatting for ≥1-hour tracks.
+- **Lyrics & library UX:** Romanized-only display mode, skip-translation
+  language filters, clean non-romanized ListenBrainz scrobble titles,
+  suggested songs on owned playlists, Undo actions when removing library or
+  playlist items, and cross-service link resolution (Spotify, Apple Music,
+  Shazam, TikTok).
+- **Reliability fixes (from upstream through `v0.5.0`):** Improved bot-check and
+  region error handling, YouTube Music Premium detection + manual override in
+  Settings, mid-video HLS fallback and URL refresh, `lyrics.aerimusic.app`
+  endpoint and atomic bounded caches, dark cover backdrop preservation, and
+  SponsorBlock segment re-fetching on mid-track Song → Video switches.
+
 ## 0.1.0 (2026-12-14, tag android-v0.1.0)
 
 The first release of ytm-rs for Android: a native YouTube Music client for
