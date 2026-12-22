@@ -10,6 +10,37 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.2.1 (2026-12-22, tag android-v0.2.1)
+
+Signed release-key build of `0.2.0` (`android/release.jks` + GitHub Actions release signing), establishing a consistent signing identity for future in-app updates via **Settings › Updates**.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.2.1.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.2.1.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+> [!NOTE]
+> Starting with `0.2.1`, official GitHub Releases are signed with a persistent
+> release key rather than an ephemeral runner debug key. If you previously
+> installed a debug-key build (`0.1.0` or `0.2.0`), uninstall it once before
+> installing `0.2.1`; future updates from `0.2.1` onward can install in-place
+> via **Settings › Updates**.
+
+### Changes in 0.2.1
+
+- Configured persistent release APK signing in Gradle (`android/app/build.gradle.kts`)
+  and the Android Release GitHub Actions workflow (`ANDROID_KEYSTORE_*` secrets).
+- Includes all features and fixes from `0.2.0` (custom audio sources + DASH FLAC,
+  local SQLite listening history, Loud normalization, audio format & public likes
+  in Song credits, per-song sound memory, lyrics language filters & romanized-only
+  mode, playlist suggestions, hide/unhide songs, Undo removal toasts, cross-service
+  links, SponsorBlock Song → Video fix, and in-app updater).
+
 ## 0.2.0 (2026-12-22, tag android-v0.2.0)
 
 Feature and reliability release synced with [upstream ytm-rs](https://github.com/grapedjuice/ytm-rs) through `v0.5.0` (`6401346`), adding in-app updates, custom audio sources, local SQLite listening history, and playback/lyrics upgrades.
