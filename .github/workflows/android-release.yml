@@ -6,8 +6,7 @@ name: Android Release
 # its SHA-256) to the GitHub release for the tag.
 #
 # Android tags are `android-v<versionName>` (versionName lives in
-# android/app/build.gradle.kts) so they never match the desktop workflow's
-# `v*` tags in release.yml, which stays upstream-only (see the guard there).
+# android/app/build.gradle.kts).
 # A tagged run creates the release as a draft, attaches the files, and only
 # then publishes it, so nobody downloads a release without its APK. A manual
 # run (workflow_dispatch) only builds and uploads the APK as a workflow

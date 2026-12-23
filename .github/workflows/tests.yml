@@ -1,14 +1,23 @@
-name: Tests
+name: Android Tests
 
-# Runs the tests and clippy on every pull request and on main, on Windows, Linux and
-# macOS (Apple silicon; the Intel build is only made by the release job).
-# Not for changes only to the README and its screenshots, which the code doesn't use.
+# Runs the Android app's Rust core tests and Gradle unit tests on every pull
+# request and push to main that touches the Android app or its shared core.
 on:
   pull_request:
-    paths-ignore: [README.md, docs/readme/**]
+    paths:
+      - android/**
+      - crates/**
+      - .github/labeler.yml
+      - .github/scripts/check-labeler.cjs
+      - .github/workflows/tests.yml
   push:
     branches: [main]
-    paths-ignore: [README.md, docs/readme/**]
+    paths:
+      - android/**
+      - crates/**
+      - .github/labeler.yml
+      - .github/scripts/check-labeler.cjs
+      - .github/workflows/tests.yml
   workflow_dispatch:
 
 permissions:
@@ -16,7 +25,7 @@ permissions:
 
 # A newer push to the same pull request or branch replaces a run still going.
 concurrency:
-  group: tests-${{ github.ref }}
+  group: android-tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -33,37 +42,63 @@ jobs:
         working-directory: .github/scripts
       - run: node .github/scripts/check-labeler.cjs
 
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The same runners the release job builds on.
-        os: [windows-latest, ubuntu-22.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle.kts
+            android/**/*.gradle.kts
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.1 build-tools;36.0.0 ndk;27.3.13750724
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install libraries
-        if: runner.os == 'Linux'
+      # rquickjs bindgen needs libclang, as on the Windows build (build-rust.ps1).
+      - name: Install libclang
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libdbus-1-dev
+          sudo apt-get install -y clang libclang-dev
 
-      - name: Test
-        run: cargo test --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
-      # How the release workflow names a nightly, against a throwaway repo's tags.
-      - name: Test the nightly version
-        if: runner.os == 'Linux'
-        run: bash .github/scripts/nightly-version.test.sh
+      - name: Build the Rust core for Android and generate Kotlin bindings
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o android/app/src/main/jniLibs --platform 26 \
+            build --manifest-path crates/Cargo.toml -p ytm-android-ffi
+          cargo build --manifest-path crates/Cargo.toml -p ytm-android-ffi
+          cargo run --manifest-path crates/Cargo.toml --bin uniffi-bindgen -- generate \
+            --library crates/target/debug/libytm_android_ffi.so \
+            --language kotlin --out-dir android/app/src/main/java
+
+      - name: Test the Rust core
+        run: cargo test --manifest-path crates/Cargo.toml --locked
 
       # Also when a test failed, so one run shows both.
-      - name: Clippy
+      - name: Clippy Rust core
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --manifest-path crates/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Run Android unit tests
+        if: ${{ !cancelled() }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest
