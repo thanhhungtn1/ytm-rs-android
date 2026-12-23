@@ -52,7 +52,7 @@ This fork keeps that desktop app as-is and adds a **separate Android build** nex
 
 The Android app is versioned separately from the desktop app (see `versionName` in [`android/app/build.gradle.kts`](android/app/build.gradle.kts)), and it is built separately: the Rust core must be compiled for Android ABIs first, then the APK is assembled with Gradle. See [Building the Android app](#building-the-android-app).
 
-The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream desktop [v0.4.2](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2), the latest upstream release; see [CHANGELOG.md](CHANGELOG.md) for its notes. Android tags use the `android-v` prefix so they don't trigger upstream's desktop release workflow, which is disabled on this fork (it stays upstream-only; see `.github/workflows/release.yml`).
+The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream desktop [v0.4.2](https://github.com/grapedjuice/ytm-rs/releases/tag/v0.4.2), the latest upstream release; see [CHANGELOG.md](CHANGELOG.md) for its notes. GitHub Actions in this fork are configured for Android only: the Android Release workflow publishes `android-v` tags, and no desktop or website workflows run here.
 
 ## Installing the Android app
 
@@ -189,7 +189,7 @@ cd ../android; .\gradlew.bat :app:testDebugUnitTest
 
 ### Releasing Android
 
-To cut an Android release: bump `versionName`/`versionCode` in `android/app/build.gradle.kts`, add that version's section to [CHANGELOG.md](CHANGELOG.md), then tag `android-v<versionName>` (for example `android-v0.1.0`) and push the tag. The Android Release workflow builds the APK on a runner, attaches it and its SHA-256 to a draft GitHub release titled "ytm-rs for Android \<version\>", and publishes it as the latest release. The `android-v` prefix keeps the tag out of upstream's desktop `v*` workflow. A manual workflow_dispatch run only builds the APK as a workflow artifact and publishes nothing.
+To cut an Android release: bump `versionName`/`versionCode` in `android/app/build.gradle.kts`, add that version's section to [CHANGELOG.md](CHANGELOG.md), then tag `android-v<versionName>` (for example `android-v0.1.0`) and push the tag. The Android Release workflow builds the APK on a runner, attaches it and its SHA-256 to a draft GitHub release titled "ytm-rs for Android \<version\>", and publishes it as the latest release. The `android-v` prefix keeps the tag distinct from upstream desktop `v*` tags. A manual workflow_dispatch run only builds the APK as a workflow artifact and publishes nothing.
 
 ## The desktop app
 
