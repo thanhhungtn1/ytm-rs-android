@@ -56,10 +56,10 @@ The first Android release, **0.1.0** (tag `android-v0.1.0`), tracks upstream des
 
 ## Installing the Android app
 
-The current Android release is [ytm-rs for Android 0.3.0](https://github.com/thanhhungtn1/ytm-rs-android/releases/tag/android-v0.3.0) — or grab whatever is newest from [Releases](https://github.com/thanhhungtn1/ytm-rs-android/releases/latest):
+The current Android release is [ytm-rs for Android 0.3.1](https://github.com/thanhhungtn1/ytm-rs-android/releases/tag/android-v0.3.1) — or grab whatever is newest from [Releases](https://github.com/thanhhungtn1/ytm-rs-android/releases/latest):
 
-- **`ytm-rs-android-0.3.0.apk`** — one universal APK (`arm64-v8a` for most phones and TVs, `armeabi-v7a` for older devices, `x86_64` for emulators). Android 8.0 (API 26) or newer is required. Download it, allow installs from your browser or Files app if prompted, and open it.
-- **`ytm-rs-android-0.3.0.apk.sha256`** — the APK's SHA-256 checksum, for verifying your download.
+- **`ytm-rs-android-0.3.1.apk`** — one universal APK (`arm64-v8a` for most phones and TVs, `armeabi-v7a` for older devices, `x86_64` for emulators). Android 8.0 (API 26) or newer is required. Download it, allow installs from your browser or Files app if prompted, and open it.
+- **`ytm-rs-android-0.3.1.apk.sha256`** — the APK's SHA-256 checksum, for verifying your download.
 
 > [!NOTE]
 > Release builds sign with `android/keystore.properties` locally or GitHub Secrets (`ANDROID_KEYSTORE_*`) in CI, falling back to the debug key when no release keystore is configured. Built-in in-app update checks are included under **Settings › Updates**. If you previously installed a debug-signed build, uninstall it once before switching to release-key builds.

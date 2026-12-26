@@ -10,6 +10,28 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.3.1 (2026-12-26, tag android-v0.3.1)
+
+Hotfix for audio playback stopping around 30 seconds on some networks, including on car boxes.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.3.1.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.3.1.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.3.1
+
+- **Playback hotfix:** songs no longer stop around 30 seconds when YouTube
+  refuses progressive stream URLs past the first 1 MiB. Playback now retries
+  with a fresh URL and falls back to the HLS audio rendition at the same
+  position, remembering HLS for the rest of the session. Premature stream ends
+  before the known content length are now treated as errors so recovery runs.
+
 ## 0.3.0 (2026-12-26, tag android-v0.3.0)
 
 Feature and reliability release synced with [upstream ytm-rs](https://github.com/grapedjuice/ytm-rs) through `1925c4f` (`v0.5.1` nightly 2026-12-25), bringing timed YouTube Music lyrics, on-device Japanese romanization, podcast fixes, and an updater security fix.
