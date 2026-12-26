@@ -3325,6 +3325,7 @@ private val LYRICS_PROVIDERS: List<Pair<String, String>> = listOf(
     "legato-synced" to "KuGou (Legato)",
     "netease-synced" to "NetEase (synced)",
     "original-retimed" to "Original (retimed)",
+    "yt-synced" to "YouTube Music (synced)",
     "unison-plain" to "Unison (plain)",
     "lrclib-plain" to "LRCLib (plain)",
     "netease-plain" to "NetEase (plain)",

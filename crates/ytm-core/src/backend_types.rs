@@ -39,6 +39,11 @@ impl Collection {
         crate::ytm::list_id(&self.id) != self.id
     }
 
+    /// The show this page is of, as an episode names it where a song names its artist.
+    pub fn show(&self) -> Option<model::Link> {
+        self.is_show().then(|| model::Link { name: self.title.clone(), id: Some(self.id.clone()) })
+    }
+
     pub fn item_count(&self, count: u64) -> String {
         if self.is_show() {
             format!("{count} episodes")

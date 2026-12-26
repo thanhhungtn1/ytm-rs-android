@@ -1157,6 +1157,7 @@ class PlayerController private constructor(
                 lines = lyrics.lines.map { it.text },
                 lang = lyrics.language,
                 target = store.getLyricsTargetLanguage(),
+                roman = needRoman,
                 translate = allowTranslate,
             ).getOrNull() ?: return@launch
             if (generation != playGeneration) return@launch
@@ -1166,7 +1167,11 @@ class PlayerController private constructor(
                 val merged = currentLyrics.lines.mapIndexed { idx, line ->
                     val extra = extras.getOrNull(idx)
                     line.copy(
-                        romanized = extra?.roman?.takeIf { it.isNotBlank() } ?: line.romanized,
+                        romanized = if (needRoman) {
+                            extra?.roman?.takeIf { it.isNotBlank() } ?: line.romanized
+                        } else {
+                            line.romanized
+                        },
                         translated = if (allowTranslate) {
                             extra?.trans?.takeIf { it.isNotBlank() } ?: line.translated
                         } else {

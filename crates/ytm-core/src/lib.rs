@@ -11,6 +11,7 @@ pub mod heatmap;
 pub mod sponsorblock;
 pub mod translate;
 pub mod innertube;
+pub mod japanese;
 pub mod jsc;
 pub mod link;
 pub mod locale;
@@ -833,7 +834,8 @@ impl CoreEngine {
         };
         let api = self.api.clone();
         let vid = track.id.clone();
-        let yt = async move { ytm::lyrics(&api, &vid).await };
+        let song_ms = track.duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32;
+        let yt = async move { ytm::lyrics(&api, &vid, song_ms).await };
         Ok((self.lyrics.fetch(&query, yt).await?, false))
     }
 
@@ -1002,7 +1004,7 @@ impl CoreEngine {
         self.end_play_report_inner(None).await;
         // The player request needs the current signatureTimestamp, or YouTube leaves
         // out the stats URL. Without a solver answer, try anyway as desktop does.
-        let sts = self.solver.player(&self.http).await.map(|p| p.sts).ok();
+        let sts = self.solver.player(&self.http, jsc::Script::Web).await.map(|p| p.sts).ok();
         let watchtime = ytm::report_play(&self.api, video_id, sts).await?;
         let due = watchtime.flush_at.first().copied().unwrap_or(watchtime.flush_every);
         let flush_at: Vec<u64> = watchtime.flush_at.iter().skip(1).copied().collect();
@@ -1355,8 +1357,8 @@ impl CoreEngine {
     }
 
     /// Romanization and translation for lyric lines (desktop `Req::LyricsExtras`).
-    pub async fn lyrics_extras(&self, cache_key: &str, lines: Vec<String>, lang: Option<&str>, target: &str, translate: bool) -> Option<translate::Extras> {
-        self.translate.extras(cache_key, &lines, lang, target, translate).await
+    pub async fn lyrics_extras(&self, cache_key: &str, lines: Vec<String>, lang: Option<&str>, target: &str, roman: bool, translate: bool) -> Option<translate::Extras> {
+        self.translate.extras(cache_key, &lines, lang, target, roman, translate).await
     }
 }
 

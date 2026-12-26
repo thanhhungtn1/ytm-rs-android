@@ -463,9 +463,10 @@ class YtmRepository private constructor(context: Context) {
         lines: List<String>,
         lang: String?,
         target: String,
+        roman: Boolean = false,
         translate: Boolean = true,
     ): Result<List<FfiLyricsExtraLine>> =
-        ioRun { uniffi.ytm_android_ffi.fetchLyricsExtras(cacheKey, lines, lang, target, translate) }
+        ioRun { uniffi.ytm_android_ffi.fetchLyricsExtras(cacheKey, lines, lang, target, roman, translate) }
 
     suspend fun fetchPublicLikeCount(videoId: String): Result<ULong?> =
         ioRun { uniffi.ytm_android_ffi.fetchPublicLikeCount(videoId) }

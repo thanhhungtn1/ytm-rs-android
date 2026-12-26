@@ -35,13 +35,14 @@ impl Format {
 pub async fn fetch(api: &crate::ytmapi::Api, id: &str, auth: bool, epoch: u64) -> anyhow::Result<Collection> {
     let account = api.account_at(epoch)?;
     let (mut playlist, mut token, limit) = crate::ytm::playlist_start_as(api, id, account.as_deref(), auth, None).await?;
+    let show = playlist.show();
     let mut seen = HashSet::new();
     while playlist.tracks.len() < limit
         && api.epoch() == epoch
         && let Some(t) = token.take()
     {
         anyhow::ensure!(seen.insert(t.clone()), "this playlist's pages repeat; the export stopped instead of going on forever");
-        let (more, ids, next) = crate::ytm::playlist_more_as(api, &t, account.as_deref().filter(|_| auth)).await?;
+        let (more, ids, next) = crate::ytm::playlist_more_as(api, &t, account.as_deref().filter(|_| auth), show.as_ref()).await?;
         playlist.tracks.extend(more);
         playlist.set_ids.extend(ids);
         token = next;

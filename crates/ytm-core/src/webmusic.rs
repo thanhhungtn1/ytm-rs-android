@@ -16,7 +16,7 @@ use sha1::{Digest, Sha1};
 
 use crate::innertube::{Stream, Want};
 use crate::locale::ENGLISH;
-use crate::jsc::Solver;
+use crate::jsc::{Script, Solver};
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const VERSION: &str = "1.20260707.12.00";
@@ -453,13 +453,13 @@ impl Session {
     /// (~5 s, once for each version); that's bounded by the download's read timeout and
     /// the solver's own time limit, and a failure isn't retried for 10 minutes.
     pub async fn feed(&self, http: &reqwest::Client, solver: &Solver, video_id: &str) -> anyhow::Result<Option<Feed>> {
-        let player = solver.player(http).await?;
+        let player = solver.player(http, Script::Web).await?;
         feed_of(&self.player(http, video_id, player.sts).await?)
     }
 
     /// The stream `pick_format` takes for `want`.
     pub async fn audio_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str, want: Want) -> anyhow::Result<Audio> {
-        let player = solver.player(http).await?;
+        let player = solver.player(http, Script::Web).await?;
         let resp = self.player(http, video_id, player.sts).await?;
         if let Some(feed) = feed_of(&resp)? {
             return Ok(Audio::Feed(feed));

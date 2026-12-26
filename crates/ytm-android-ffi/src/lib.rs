@@ -1743,9 +1743,9 @@ pub fn fetch_canvas_clip(track: FfiTrack) -> Option<String> {
 
 /// Romanization/translation for lyric lines, index-aligned (empty guesses stay empty).
 #[uniffi::export]
-pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<String>, target: String, translate: bool) -> Vec<FfiLyricsExtraLine> {
+pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<String>, target: String, roman: bool, translate: bool) -> Vec<FfiLyricsExtraLine> {
     let Some(c) = core().ok() else { return lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect() };
-    let extras = c.runtime().block_on(c.lyrics_extras(&cache_key, lines.clone(), lang.as_deref(), &target, translate));
+    let extras = c.runtime().block_on(c.lyrics_extras(&cache_key, lines.clone(), lang.as_deref(), &target, roman, translate));
     match extras {
         Some(e) => (0..lines.len()).map(|i| FfiLyricsExtraLine {
             roman: e.roman.get(i).cloned().flatten(),

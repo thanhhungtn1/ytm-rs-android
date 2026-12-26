@@ -3411,7 +3411,8 @@ private fun TvSettingsBody(
             "bLyrics-synced" to "Better Lyrics (synced)", "unison-synced" to "Unison (synced)",
             "binimum-synced" to "BiniLyrics (synced)", "lrclib-synced" to "LRCLib (synced)",
             "legato-synced" to "KuGou (Legato)", "netease-synced" to "NetEase (synced)",
-            "original-retimed" to "Original (retimed)", "unison-plain" to "Unison (plain)",
+            "original-retimed" to "Original (retimed)", "yt-synced" to "YouTube Music (synced)",
+            "unison-plain" to "Unison (plain)",
             "lrclib-plain" to "LRCLib (plain)", "netease-plain" to "NetEase (plain)", "yt-lyrics" to "YouTube Music",
         )) {
             TvTogglePill(label, key !in ui.lyricsDisabledProviders, accent, "settings:lyrics-source-$key") {

@@ -122,6 +122,9 @@ class AppUpdater private constructor(private val appContext: Context) {
             }
             if (asset.url.isBlank()) throw IOException("The release asset has no download URL")
 
+            // Nothing is installed that can't be checked, so without a hash it isn't downloaded.
+            val expected = expectedSha256(update, asset)
+
             updatesDir.mkdirs()
             val apkFile = File(updatesDir, asset.name)
             val haveRightSize = asset.size > 0 && apkFile.isFile && apkFile.length() == asset.size
@@ -129,15 +132,10 @@ class AppUpdater private constructor(private val appContext: Context) {
                 downloadApk(update.version, asset, apkFile)
             }
 
-            val expected = expectedSha256(update, asset)
-            if (expected != null) {
-                val actual = sha256Hex(apkFile)
-                if (actual != expected) {
-                    apkFile.delete()
-                    throw IOException("${asset.name}'s SHA-256 is $actual, not $expected")
-                }
-            } else {
-                Log.w(TAG, "Release ${update.tag} gives no SHA-256 for ${asset.name}, so it isn't checked")
+            val actual = sha256Hex(apkFile)
+            if (actual != expected) {
+                apkFile.delete()
+                throw IOException("${asset.name}'s SHA-256 is $actual, not $expected")
             }
 
             cleanupUpdatesDir(keep = apkFile)
@@ -217,10 +215,11 @@ class AppUpdater private constructor(private val appContext: Context) {
         }
     }
 
-    private fun expectedSha256(release: UpdateRelease, asset: UpdateAsset): String? {
+    private fun expectedSha256(release: UpdateRelease, asset: UpdateAsset): String {
         parseDigest(asset.digest)?.let { return it }
-        val sumAsset = findChecksumAsset(release) ?: return null
-        if (sumAsset.url.isBlank()) return null
+        val sumAsset = findChecksumAsset(release)
+            ?: throw IOException("Release ${release.tag} gives no SHA-256 for ${asset.name}")
+        if (sumAsset.url.isBlank()) throw IOException("Release ${release.tag} gives no SHA-256 for ${asset.name}")
         val text = fetchText(sumAsset.url, api = false, maxBytes = 1024L)
         return parseSha256Sum(text) ?: throw IOException("Couldn't read the checksum for ${asset.name}")
     }
