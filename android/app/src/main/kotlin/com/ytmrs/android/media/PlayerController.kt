@@ -170,7 +170,8 @@ class PlayerController private constructor(
     private var videoRecoveryGen: Long = -1L
     private var videoRecoveryStage: Int = 0
     @Volatile private var audioSourcesVersion: Long = 0L
-    @Volatile private var audioSourceRecoveryGen: Long = -1L
+    private var audioRecoveryGen: Long = -1L
+    private var audioRecoveryStage: Int = 0
     @Volatile private var sponsorSegmentsVideoId: String? = null
     private val historyStore = ListeningHistoryStore.get(appContext)
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -277,7 +278,8 @@ class PlayerController private constructor(
             currentVideoIsHls = nextVideoStream?.isHls ?: false
             videoRecoveryGen = -1L
             videoRecoveryStage = 0
-            audioSourceRecoveryGen = -1L
+            audioRecoveryGen = -1L
+            audioRecoveryStage = 0
             val streamHeights = nextVideoStream?.availableHeights
                 ?.map { it.toInt() }
                 ?.filter { it > 0 }
@@ -286,7 +288,8 @@ class PlayerController private constructor(
                 .orEmpty()
             currentHlsHeights = if (currentVideoIsHls) streamHeights.toSet() else emptySet()
 
-            val cachedAudio = streamCache["${nextTrack.id}@v$audioSourcesVersion@any"]?.second
+            val cachedAudio = streamCache["${nextTrack.id}@v$audioSourcesVersion@any${if (PlaybackService.preferHlsAudio) "@hls" else ""}"]?.second
+                ?: streamCache["${nextTrack.id}@v$audioSourcesVersion@any"]?.second
                 ?: streamCache[nextTrack.id]?.second
             val durMs = when {
                 nextVideoStream != null && nextVideoStream.durationMs > 0uL -> nextVideoStream.durationMs.toLong()
@@ -438,65 +441,83 @@ class PlayerController private constructor(
                     return
                 }
             }
-            if (!cur.isShowingVideo && track != null && mediaId != null &&
-                cur.activeSourceName != null && audioSourceRecoveryGen != playGeneration
-            ) {
+            if (!cur.isShowingVideo && track != null && mediaId != null) {
                 val generation = playGeneration
-                audioSourceRecoveryGen = generation
-                val resumePosMs = (controller?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
-                val wasPlaying = (controller?.isPlaying ?: false) || cur.isPlaying || cur.isBuffering
-                _state.update { it.copy(isBuffering = true, error = null) }
-                switchJob?.cancel()
-                switchJob = scope.launch {
-                    transitionWakeLock.withLock {
-                        if (generation != playGeneration) return@withLock
-                        val mc = controller?.takeIf { it.isConnected } ?: awaitController()
-                        if (mc == null) {
-                            if (generation == playGeneration) {
-                                _state.update {
-                                    it.copy(
-                                        isBuffering = false,
-                                        isPlaying = false,
-                                        error = error.localizedMessage ?: "Playback failed",
-                                    )
+                if (audioRecoveryGen != generation) {
+                    audioRecoveryGen = generation
+                    audioRecoveryStage = 0
+                }
+                // First stage: a fresh URL (also the fallback from a failed custom
+                // source). Second: HLS audio, for networks where YouTube refuses
+                // progressive URLs after the first MiB.
+                if (audioRecoveryStage < 2) {
+                    val stage = audioRecoveryStage++
+                    val resumePosMs = (controller?.currentPosition ?: _positionMs.value).coerceAtLeast(0L)
+                    val wasPlaying = (controller?.isPlaying ?: false) || cur.isPlaying || cur.isBuffering
+                    _state.update { it.copy(isBuffering = true, error = null) }
+                    switchJob?.cancel()
+                    switchJob = scope.launch {
+                        transitionWakeLock.withLock {
+                            if (generation != playGeneration) return@withLock
+                            val mc = controller?.takeIf { it.isConnected } ?: awaitController()
+                            if (mc == null) {
+                                if (generation == playGeneration) {
+                                    _state.update {
+                                        it.copy(
+                                            isBuffering = false,
+                                            isPlaying = false,
+                                            error = error.localizedMessage ?: "Playback failed",
+                                        )
+                                    }
+                                }
+                                return@withLock
+                            }
+                            val fallback = if (stage == 0) {
+                                repository.resolveStream(mediaId).recoverCatching {
+                                    repository.resolveHlsStream(mediaId).onSuccess {
+                                        PlaybackService.preferHlsAudio = true
+                                    }.getOrThrow()
+                                }
+                            } else {
+                                repository.resolveHlsStream(mediaId).onSuccess {
+                                    PlaybackService.preferHlsAudio = true
                                 }
                             }
-                            return@withLock
+                            if (generation != playGeneration) return@withLock
+                            fallback.fold(
+                                onSuccess = { stream ->
+                                    StreamHeaders.put(stream.url, stream.userAgent)
+                                    applyLoudness(stream.loudnessDb)
+                                    val durMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else cur.durationMs
+                                    rememberResolvedAudio(mediaId, stream, hls = stream.isHls)
+                                    _state.update {
+                                        it.copy(
+                                            durationMs = durMs,
+                                            audioFormatLabel = stream.formatLabel,
+                                            activeSourceName = stream.sourceName,
+                                            error = null,
+                                        )
+                                    }
+                                    mc.setMediaItem(buildAudioMediaItem(mediaId, track, stream), resumePosMs)
+                                    syncPlayerRepeatMode(mc, _state.value.repeatMode)
+                                    mc.prepare()
+                                    if (wasPlaying) mc.play()
+                                    scheduleNextTrackPrequeue(generation)
+                                },
+                                onFailure = {
+                                    _state.update {
+                                        it.copy(
+                                            isBuffering = false,
+                                            isPlaying = false,
+                                            error = error.localizedMessage ?: "Playback failed",
+                                        )
+                                    }
+                                },
+                            )
                         }
-                        val fallback = resolveCachedOrFetch(mediaId)
-                        if (generation != playGeneration) return@withLock
-                        fallback.fold(
-                            onSuccess = { stream ->
-                                StreamHeaders.put(stream.url, stream.userAgent)
-                                applyLoudness(stream.loudnessDb)
-                                val durMs = if (stream.durationMs > 0uL) stream.durationMs.toLong() else cur.durationMs
-                                _state.update {
-                                    it.copy(
-                                        durationMs = durMs,
-                                        audioFormatLabel = stream.formatLabel,
-                                        activeSourceName = stream.sourceName,
-                                        error = null,
-                                    )
-                                }
-                                mc.setMediaItem(buildAudioMediaItem(mediaId, track, stream), resumePosMs)
-                                syncPlayerRepeatMode(mc, _state.value.repeatMode)
-                                mc.prepare()
-                                if (wasPlaying) mc.play()
-                                scheduleNextTrackPrequeue(generation)
-                            },
-                            onFailure = {
-                                _state.update {
-                                    it.copy(
-                                        isBuffering = false,
-                                        isPlaying = false,
-                                        error = error.localizedMessage ?: "Playback failed",
-                                    )
-                                }
-                            },
-                        )
                     }
+                    return
                 }
-                return
             }
             _state.update {
                 it.copy(
@@ -2009,6 +2030,8 @@ class PlayerController private constructor(
                     if (generation != playGeneration) return@withLock
                     res.fold(
                         onSuccess = { stream ->
+                            audioRecoveryGen = -1L
+                            audioRecoveryStage = 0
                             StreamHeaders.put(stream.url, stream.userAgent)
                             applyLoudness(stream.loudnessDb)
                             val item = buildAudioMediaItem(targetSongId, track, stream)
@@ -2112,7 +2135,8 @@ class PlayerController private constructor(
         currentHlsHeights = emptySet()
         videoRecoveryGen = -1L
         videoRecoveryStage = 0
-        audioSourceRecoveryGen = -1L
+        audioRecoveryGen = -1L
+        audioRecoveryStage = 0
         _state.update { it.copy(activeSourceName = null) }
 
         launchArtAndLyrics(generation, track)
@@ -2487,7 +2511,8 @@ class PlayerController private constructor(
         track: FfiTrack,
         skipCustomSources: Boolean = false,
     ): Result<FfiResolvedStream> {
-        val cacheKey = "${track.id}@v$audioSourcesVersion@${if (skipCustomSources) "yt" else "any"}"
+        val preferHls = PlaybackService.preferHlsAudio
+        val cacheKey = "${track.id}@v$audioSourcesVersion@${if (skipCustomSources) "yt" else "any"}${if (preferHls) "@hls" else ""}"
         val now = System.currentTimeMillis()
         val cached = streamCache[cacheKey]
         if (cached != null && now - cached.first < 20 * 60_000L) {
@@ -2497,20 +2522,31 @@ class PlayerController private constructor(
             track = track,
             forDownload = false,
             skipCustomSources = skipCustomSources,
+            preferHls = preferHls,
         ).onSuccess { resolved ->
             streamCache[cacheKey] = now to resolved
         }
     }
 
     private suspend fun resolveCachedOrFetch(videoId: String): Result<FfiResolvedStream> {
+        val preferHls = PlaybackService.preferHlsAudio
+        val key = if (preferHls) "$videoId@hls" else videoId
         val now = System.currentTimeMillis()
-        val cached = streamCache[videoId]
+        val cached = streamCache[key]
         if (cached != null && now - cached.first < 20 * 60_000L) {
             return Result.success(cached.second)
         }
-        return repository.resolveStream(videoId).onSuccess { resolved ->
-            streamCache[videoId] = now to resolved
+        val resolved = if (preferHls) repository.resolveHlsStream(videoId) else repository.resolveStream(videoId)
+        return resolved.onSuccess { stream ->
+            streamCache[key] = now to stream
         }
+    }
+
+    private fun rememberResolvedAudio(mediaId: String, stream: FfiResolvedStream, hls: Boolean) {
+        val now = System.currentTimeMillis()
+        val suffix = if (hls) "@hls" else ""
+        streamCache["$mediaId$suffix"] = now to stream
+        streamCache["$mediaId@v$audioSourcesVersion@any$suffix"] = now to stream
     }
 
     private suspend fun resolveVideoCachedOrFetch(videoId: String, capHeight: UInt): Result<FfiResolvedVideoStream> {

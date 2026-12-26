@@ -1006,6 +1006,15 @@ pub fn resolve_stream(video_id: String) -> Result<FfiResolvedStream, AndroidCore
     Ok(FfiResolvedStream::from(s))
 }
 
+/// The song's AAC stream as HLS segments: plays where progressive stream URLs are
+/// refused after their first MiB.
+#[uniffi::export]
+pub fn resolve_hls_stream(video_id: String) -> Result<FfiResolvedStream, AndroidCoreError> {
+    let c = core()?;
+    let s = c.runtime().block_on(c.resolve_hls_stream(&video_id)).map_err(err)?;
+    Ok(FfiResolvedStream::from(s))
+}
+
 #[uniffi::export]
 pub fn set_audio_sources(sources: Vec<FfiAudioSource>, allow_downloads: bool) {
     let mapped = sources.into_iter().map(Into::into).collect();
@@ -1031,6 +1040,7 @@ pub fn test_audio_source(url: String) -> Result<(), AndroidCoreError> {
         .map_err(add_error_to_core_error)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[uniffi::export]
 pub fn resolve_stream_for_track(
     video_id: String,
@@ -1040,6 +1050,7 @@ pub fn resolve_stream_for_track(
     has_video: bool,
     for_download: bool,
     skip_custom_sources: bool,
+    prefer_hls: bool,
 ) -> Result<FfiResolvedStream, AndroidCoreError> {
     let c = core()?;
     let s = c
@@ -1052,6 +1063,7 @@ pub fn resolve_stream_for_track(
             has_video,
             for_download,
             skip_custom_sources,
+            prefer_hls,
         ))
         .map_err(err)?;
     Ok(FfiResolvedStream::from(s))

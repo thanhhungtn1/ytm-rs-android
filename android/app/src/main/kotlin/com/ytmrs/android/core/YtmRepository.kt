@@ -217,10 +217,14 @@ class YtmRepository private constructor(context: Context) {
     suspend fun resolveStream(videoId: String): Result<FfiResolvedStream> =
         ioRun { uniffi.ytm_android_ffi.resolveStream(videoId) }
 
+    suspend fun resolveHlsStream(videoId: String): Result<FfiResolvedStream> =
+        ioRun { uniffi.ytm_android_ffi.resolveHlsStream(videoId) }
+
     suspend fun resolveStreamForTrack(
         track: FfiTrack,
         forDownload: Boolean = false,
         skipCustomSources: Boolean = false,
+        preferHls: Boolean = false,
     ): Result<FfiResolvedStream> {
         val artists = track.artistsDetail
             .map { it.name.trim() }
@@ -235,6 +239,7 @@ class YtmRepository private constructor(context: Context) {
                 hasVideo = track.hasVideo,
                 forDownload = forDownload,
                 skipCustomSources = skipCustomSources,
+                preferHls = preferHls,
             )
         }
     }

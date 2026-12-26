@@ -209,10 +209,16 @@ class GooglevideoRangeDataSource(
             }
 
             closeUpstreamQuietly()
-            if (end != null && logicalPosition >= end) {
-                return C.RESULT_END_OF_INPUT
-            }
-            if (currentChunkBytesRead == 0L || (end == null && currentChunkBytesRead < currentChunkExpectedBytes)) {
+            if (end != null) {
+                if (logicalPosition >= end) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                if (currentChunkBytesRead == 0L) {
+                    // The server closed before the known end: fail this load so ExoPlayer
+                    // and the player controller can refresh the URL or fall back to HLS.
+                    throw IOException("Stream ended early at $logicalPosition of $end bytes")
+                }
+            } else if (currentChunkBytesRead == 0L || currentChunkBytesRead < currentChunkExpectedBytes) {
                 return C.RESULT_END_OF_INPUT
             }
             openNextChunk()

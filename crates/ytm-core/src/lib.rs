@@ -551,37 +551,9 @@ impl CoreEngine {
         }
 
         // 4. HLS manifest fallback (fresh visitor data if needed)
-        match innertube::hls_manifest(&self.http, video_id, &vd).await {
-            Ok((url, duration_ms, loudness_db)) => {
-                return Ok(ResolvedStream {
-                    url,
-                    user_agent: innertube::UA.to_owned(),
-                    is_hls: true,
-                    is_dash: false,
-                    duration_ms,
-                    loudness_db,
-                    format_label: Some("AAC · HLS · YouTube Music".to_owned()),
-                    source_name: None,
-                });
-            }
-            Err(_) => {
-                let fresh_vd = self.api.visitor_data(true).await?;
-                match innertube::hls_manifest(&self.http, video_id, &fresh_vd).await {
-                    Ok((url, duration_ms, loudness_db)) => {
-                        return Ok(ResolvedStream {
-                            url,
-                            user_agent: innertube::UA.to_owned(),
-                            is_hls: true,
-                            is_dash: false,
-                            duration_ms,
-                            loudness_db,
-                            format_label: Some("AAC · HLS · YouTube Music".to_owned()),
-                            source_name: None,
-                        });
-                    }
-                    Err(e) => errs.push(e),
-                }
-            }
+        match self.hls_stream(video_id, Some(&vd)).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => errs.push(e),
         }
 
         if signed_in_not_premium
@@ -591,6 +563,39 @@ impl CoreEngine {
             anyhow::bail!("Uploaded songs require YouTube Music Premium");
         }
         Err(errs.pop().unwrap_or_else(|| anyhow::anyhow!("no playable audio stream for {video_id}")))
+    }
+
+    /// The song's AAC stream as HLS segments, which keep playing where YouTube cuts
+    /// a progressive URL off after its first MiB (a PO token experiment on some
+    /// networks). `vd`: visitor data already fetched for this resolution, if any.
+    async fn hls_stream(&self, video_id: &str, vd: Option<&str>) -> anyhow::Result<ResolvedStream> {
+        let vd = match vd {
+            Some(vd) => vd.to_owned(),
+            None => self.api.visitor_data(false).await?,
+        };
+        let (url, duration_ms, loudness_db) = match innertube::hls_manifest(&self.http, video_id, &vd).await {
+            Ok(found) => found,
+            Err(_) => {
+                let fresh_vd = self.api.visitor_data(true).await?;
+                innertube::hls_manifest(&self.http, video_id, &fresh_vd).await?
+            }
+        };
+        Ok(ResolvedStream {
+            url,
+            user_agent: innertube::UA.to_owned(),
+            is_hls: true,
+            is_dash: false,
+            duration_ms,
+            loudness_db,
+            format_label: Some("AAC · HLS · YouTube Music".to_owned()),
+            source_name: None,
+        })
+    }
+
+    /// Force the HLS audio rendition for `video_id`, used when a progressive stream
+    /// URL is refused partway through playback.
+    pub async fn resolve_hls_stream(&self, video_id: &str) -> anyhow::Result<ResolvedStream> {
+        self.hls_stream(video_id, None).await
     }
 
     pub fn set_audio_sources(&self, list: Vec<sources::UserSource>, allow_downloads: bool) {
@@ -616,6 +621,7 @@ impl CoreEngine {
         has_video: bool,
         for_download: bool,
         skip_custom_sources: bool,
+        prefer_hls: bool,
     ) -> anyhow::Result<ResolvedStream> {
         let artists_clean: Vec<String> = artists
             .iter()
@@ -659,7 +665,11 @@ impl CoreEngine {
                 });
             }
         }
-        self.resolve_stream(video_id).await
+        if prefer_hls {
+            self.resolve_hls_stream(video_id).await
+        } else {
+            self.resolve_stream(video_id).await
+        }
     }
 
     pub async fn resolve_video_stream(&self, video_id: &str, max_height: u32) -> anyhow::Result<ResolvedVideoStream> {
