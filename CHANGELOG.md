@@ -10,6 +10,38 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.3.0 (2026-12-26, tag android-v0.3.0)
+
+Feature and reliability release synced with [upstream ytm-rs](https://github.com/grapedjuice/ytm-rs) through `1925c4f` (`v0.5.1` nightly 2026-12-25), bringing timed YouTube Music lyrics, on-device Japanese romanization, podcast fixes, and an updater security fix.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.3.0.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.3.0.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.3.0
+
+- **Timed YouTube Music lyrics:** YouTube Music's own lyrics now come with each
+  line's timing when available, are offered as a synced lyrics source, and old
+  cached plain lyrics are refreshed once.
+- **Japanese romanization on-device:** Japanese lyrics are read with an on-device
+  dictionary (downloaded once on first use) instead of online guessing, fixing
+  kanji readings and small っ spelling; other languages still fall back online.
+- **Lyrics and cache fixes:** whole-number `.lrc` `[offset:...]` values are read
+  as milliseconds, and translation extras only request romanization when it is
+  actually shown.
+- **Podcast fixes:** episodes keep their show link in lists, cards, queues, and
+  show pages.
+- **Playback reliability:** updated to the EJS 0.9.0 player solver, including the
+  hourly check that could briefly make a song fall back to standard quality.
+- **Safer in-app updates:** releases without a SHA-256 digest/checksum are
+  refused instead of downloaded and installed unchecked.
+
 ## 0.2.1 (2026-12-22, tag android-v0.2.1)
 
 Signed release-key build of `0.2.0` (`android/release.jks` + GitHub Actions release signing), establishing a consistent signing identity for future in-app updates via **Settings › Updates**.
