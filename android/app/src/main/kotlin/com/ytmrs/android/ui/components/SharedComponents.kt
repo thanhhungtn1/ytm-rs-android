@@ -19,6 +19,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -154,8 +155,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -175,8 +178,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -268,9 +274,10 @@ fun YtmAppBrandRow(modifier: Modifier = Modifier) {
 }
 
 /**
- * Seekable timeline for the sticky (mini/floating) now-playing bar. A Material slider
- * gives a 48dp touch target, a visible thumb, drag/tap seeking and TalkBack's
- * progress/setProgress semantics; the elapsed/total time is announced as state.
+ * Seekable timeline for the sticky (mini/floating) now-playing bar. Keeps a thin
+ * 3dp track and 10dp thumb so it fits compact bars, while the 48dp layout gives
+ * a comfortable touch target and TalkBack's progress/setProgress semantics; the
+ * elapsed/total time is announced as state.
  */
 @Composable
 fun YtmSeekTimelineStrip(
@@ -287,29 +294,68 @@ fun YtmSeekTimelineStrip(
     val fraction = scrubFraction ?: liveFraction
     val surface = accentSurface(accent)
     val shownMs = (fraction * dur).toLong()
-    Slider(
-        value = fraction,
-        onValueChange = { scrubFraction = it },
-        onValueChangeFinished = {
-            val target = ((scrubFraction ?: liveFraction).coerceIn(0f, 1f) * dur).toLong()
-            scrubFraction = null
-            onSeek(target)
-        },
-        valueRange = 0f..1f,
-        colors = SliderDefaults.colors(
-            thumbColor = surface.container,
-            activeTrackColor = surface.container,
-            inactiveTrackColor = Color.White.copy(alpha = 0.18f),
-            activeTickColor = Color.Transparent,
-            inactiveTickColor = Color.Transparent,
-        ),
+    val scrubbing = scrubFraction != null
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    fun fractionAt(x: Float): Float =
+        if (widthPx > 0f) (x / widthPx).coerceIn(0f, 1f) else 0f
+    fun commit(fractionToSeek: Float) {
+        scrubFraction = null
+        onSeek((fractionToSeek.coerceIn(0f, 1f) * dur).toLong())
+    }
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
+            .onSizeChanged { widthPx = it.width.toFloat() }
             .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                setProgress { target ->
+                    commit(target)
+                    true
+                }
                 stateDescription = "${formatDurationMs(shownMs)} of ${formatDurationMs(durationMs.coerceAtLeast(0L))}"
+            }
+            .pointerInput(dur) {
+                detectTapGestures { offset -> commit(fractionAt(offset.x)) }
+            }
+            .pointerInput(dur) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset -> scrubFraction = fractionAt(offset.x) },
+                    onDragEnd = { scrubFraction?.let { commit(it) } },
+                    onDragCancel = { scrubFraction = null },
+                ) { change, _ ->
+                    change.consume()
+                    scrubFraction = fractionAt(change.position.x)
+                }
             },
-    )
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
+            val centerY = size.height / 2f
+            val trackHeight = 3.dp.toPx()
+            val trackRadius = trackHeight / 2f
+            val thumbRadius = (if (scrubbing) 6.dp else 5.dp).toPx()
+            val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(0f)
+            val thumbX = thumbRadius + usableWidth * fraction
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.18f),
+                topLeft = Offset(0f, centerY - trackRadius),
+                size = Size(size.width, trackHeight),
+                cornerRadius = CornerRadius(trackRadius, trackRadius),
+            )
+            drawRoundRect(
+                color = surface.container,
+                topLeft = Offset(0f, centerY - trackRadius),
+                size = Size(thumbX, trackHeight),
+                cornerRadius = CornerRadius(trackRadius, trackRadius),
+            )
+            drawCircle(
+                color = surface.container,
+                radius = thumbRadius,
+                center = Offset(thumbX, centerY),
+            )
+        }
+    }
 }
 
 /** Side-menu body used as the bring-up drawer inside full-screen Now Playing (non-TV). */

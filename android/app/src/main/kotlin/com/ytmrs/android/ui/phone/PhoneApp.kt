@@ -97,6 +97,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -923,7 +924,11 @@ private fun PhoneNowPlayingSheet(
                                                     )
                                                 }
                                                 .clip(YtmTokens.CardShape)
-                                                .background(if (isCurrent) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                                // Opaque row fill hides the red swipe-to-remove layer at rest.
+                                                .background(
+                                                    if (isCurrent) lerp(Color(0xFF14101B), accent, 0.16f)
+                                                    else Color(0xFF14101B),
+                                                )
                                                 .clickable { vm.player.jumpToQueueIndex(idx) }
                                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
