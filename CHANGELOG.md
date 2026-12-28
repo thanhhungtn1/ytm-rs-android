@@ -10,6 +10,28 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.3.2 (2026-12-28, tag android-v0.3.2)
+
+Hotfix for songs still stopping around 30 seconds on some networks, including car boxes.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.3.2.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.3.2.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.3.2
+
+- **Playback hotfix:** Android playback now resolves the HLS audio rendition
+  first, so the first song no longer stops around 30 seconds on networks where
+  YouTube cuts progressive URLs off at 1 MiB. HLS falls back to progressive
+  when unavailable, and recovery tries HLS first and resumes automatically at
+  the same position.
+
 ## 0.3.1 (2026-12-26, tag android-v0.3.1)
 
 Hotfix for audio playback stopping around 30 seconds on some networks, including on car boxes.
