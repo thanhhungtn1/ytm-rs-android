@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -88,6 +90,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -173,6 +176,7 @@ fun CarBoxApp(
                     .fillMaxHeight()
                     .background(sidebarBg)
                     .border(width = 1.dp, color = YtmTokens.GlassBorder)
+                    .selectableGroup()
                     .padding(horizontal = 10.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -446,7 +450,7 @@ private fun CarNavItem(
             .height(50.dp)
             .clip(YtmTokens.CardShape)
             .background(bg)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -462,7 +466,7 @@ private fun CarNavItem(
         }
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = if (selected) YtmTokens.Text else YtmTokens.TextDim,
             modifier = Modifier.size(22.dp),
         )
@@ -498,88 +502,83 @@ private fun CarFloatingPlayerBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .height(barHeight)
             .clip(YtmTokens.PlayerBarShape)
             .background(barBg)
             .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PlayerBarShape)
-            .clickable(onClick = onToggleNowPlaying),
+            .clickable(onClick = onToggleNowPlaying)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Seekable timeline along the top of the floating bar
+        AsyncImage(
+            model = track.thumbUrl,
+            contentDescription = track.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(YtmTokens.ThumbShape)
+                .background(YtmTokens.GlassPanel),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            CarFloatingTimestampText(
+                artists = track.artists,
+                positionMsFlow = positionMsFlow,
+                durationMs = playback.durationMs,
+            )
+        }
+
+        // Accessible 48dp-time seek slider shares the bar's height instead of adding a row.
         YtmSeekTimelineStrip(
             positionMsFlow = positionMsFlow,
             durationMs = playback.durationMs,
             accent = accent,
             onSeek = onSeek,
+            modifier = Modifier.weight(1.1f),
         )
 
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AsyncImage(
-                model = track.thumbUrl,
-                contentDescription = track.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(YtmTokens.ThumbShape)
-                    .background(YtmTokens.GlassPanel),
+        IconButton(onClick = onLike, modifier = Modifier.size(48.dp)) {
+            Icon(
+                imageVector = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = "Like",
+                tint = if (track.liked) accent else YtmTokens.TextDim,
             )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                CarFloatingTimestampText(
-                    artists = track.artists,
-                    positionMsFlow = positionMsFlow,
-                    durationMs = playback.durationMs,
-                )
-            }
-
-            IconButton(onClick = onLike, modifier = Modifier.size(52.dp)) {
-                Icon(
-                    imageVector = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Like",
-                    tint = if (track.liked) accent else YtmTokens.TextDim,
-                )
-            }
-            IconButton(onClick = onPrev, modifier = Modifier.size(54.dp)) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = YtmTokens.Text, modifier = Modifier.size(30.dp))
-            }
-            IconButton(
-                onClick = onPlayPause,
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .background(YtmTokens.Text),
-            ) {
-                Icon(
-                    imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = "Play/Pause",
-                    tint = YtmTokens.Bg,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-            IconButton(onClick = onNext, modifier = Modifier.size(54.dp)) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = YtmTokens.Text, modifier = Modifier.size(30.dp))
-            }
-            IconButton(onClick = onToggleNowPlaying, modifier = Modifier.size(50.dp)) {
-                Icon(
-                    imageVector = if (nowPlayingOpen) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Expand",
-                    tint = YtmTokens.TextDim,
-                )
-            }
+        }
+        IconButton(onClick = onPrev, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = YtmTokens.Text, modifier = Modifier.size(28.dp))
+        }
+        IconButton(
+            onClick = onPlayPause,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(YtmTokens.Text),
+        ) {
+            Icon(
+                imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = "Play/Pause",
+                tint = YtmTokens.Bg,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = YtmTokens.Text, modifier = Modifier.size(28.dp))
+        }
+        IconButton(onClick = onToggleNowPlaying, modifier = Modifier.size(48.dp)) {
+            Icon(
+                imageVector = if (nowPlayingOpen) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Expand",
+                tint = YtmTokens.TextDim,
+            )
         }
     }
 }

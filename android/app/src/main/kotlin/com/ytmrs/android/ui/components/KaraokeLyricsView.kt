@@ -24,10 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +45,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
@@ -381,39 +384,26 @@ private fun KaraokeLineItem(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    // The TV path never uses the transform or the layer alpha (dimming is baked
-    // into the text color), so do not pay for two animations per visible line.
+    // Readability first: inactive lines keep TextDim (>= 4.5:1 on the player backdrop)
+    // with no layer alpha. Scale and weight are reserved for the active line.
     val scale: Float
-    val baseAlpha: Float
     if (isTvMode) {
         scale = 1f
-        baseAlpha = 1f
     } else {
         val targetScale = when {
             isActive || isPlain -> 1.0f
-            else -> 0.95f
+            else -> 0.96f
         }
         val animatedScale by animateFloatAsState(
             targetValue = targetScale,
             animationSpec = tween(durationMillis = 166, easing = ScrollEasing),
             label = "lineScale",
         )
-        val animatedAlpha by animateFloatAsState(
-            targetValue = if (isActive || isPlain) 1.0f else 0.40f,
-            animationSpec = tween(durationMillis = 220),
-            label = "lineAlpha",
-        )
         scale = animatedScale
-        baseAlpha = animatedAlpha
     }
 
-    // TV path: a blurred text shadow, a scale animation and a permanent
-    // graphics/clip layer per line are too expensive at 1080p on a TV GPU.
-    // Bake the inactive dimming into the text color instead of layer alpha,
-    // and drop the shadow and scale layers entirely.
-    val inactiveDimmed = isTvMode && !isActive && !isPlain
     val mainStyle = remember(isActive, isPlain, isTvMode, accent, fontFamily, textSizePercent, lineWeight) {
-        val scale = textSizePercent / 100f
+        val sizeScale = textSizePercent / 100f
         val weightOverride = when (lineWeight) {
             "light" -> FontWeight.Light
             "regular" -> FontWeight.Normal
@@ -425,10 +415,13 @@ private fun KaraokeLineItem(
         }
         TextStyle(
             fontFamily = fontFamily,
-            fontWeight = weightOverride ?: if (isActive || isPlain) FontWeight.Bold else FontWeight.SemiBold,
-            fontSize = (if (isTvMode) 28.sp else 23.sp) * scale,
-            lineHeight = (if (isTvMode) 36.sp else 30.sp) * scale,
-            color = if (inactiveDimmed) YtmTokens.Text.copy(alpha = 0.45f) else YtmTokens.Text,
+            fontWeight = weightOverride ?: when {
+                isActive || isPlain -> FontWeight.Bold
+                else -> FontWeight.Medium
+            },
+            fontSize = (if (isTvMode) 28.sp else 23.sp) * sizeScale,
+            lineHeight = (if (isTvMode) 36.sp else 30.sp) * sizeScale,
+            color = if (isActive || isPlain) YtmTokens.Text else YtmTokens.TextDim,
             shadow = if (isActive && !isTvMode) Shadow(color = accent.copy(alpha = 0.45f), blurRadius = 14f) else null,
         )
     }
@@ -457,14 +450,24 @@ private fun KaraokeLineItem(
             .onFocusChanged { focused = it.isFocused }
             .focusable(enabled = isTvMode && !isPlain)
             .clickable(enabled = !isPlain, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .then(if (isTvMode) Modifier else Modifier.alpha(baseAlpha)),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         if (line.instrumental && line.text.isBlank()) {
-            Text(
-                text = "• • •",
-                style = mainStyle.copy(color = if (isActive) accent else YtmTokens.TextDim),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = if (isActive) accent else YtmTokens.TextDim,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "Instrumental break",
+                    style = mainStyle.copy(color = if (isActive) YtmTokens.Text else YtmTokens.TextDim),
+                )
+            }
         } else if (romanizedOnly && !line.romanized.isNullOrBlank()) {
             Text(
                 text = line.romanized!!,
@@ -497,7 +500,7 @@ private fun KaraokeLineItem(
                 text = line.romanized!!,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = (if (isTvMode) 17.sp else 14.sp) * (translationSizePercent / 100f),
-                    color = if (inactiveDimmed) YtmTokens.TextDim.copy(alpha = 0.45f) else YtmTokens.TextDim,
+                    color = YtmTokens.TextDim,
                 ),
             )
         }
@@ -507,7 +510,7 @@ private fun KaraokeLineItem(
                 text = line.translated!!,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = (if (isTvMode) 16.sp else 13.sp) * (translationSizePercent / 100f),
-                    color = if (inactiveDimmed) YtmTokens.TextFaint.copy(alpha = 0.45f) else YtmTokens.TextFaint,
+                    color = YtmTokens.TextDim,
                 ),
             )
         }
@@ -547,10 +550,10 @@ private fun KaraokeWordToken(
     Box(
         modifier = if (isTvMode) Modifier else Modifier.graphicsLayer { translationY = wordLift },
     ) {
-        // Dim unlit base word
+        // Unlit base word stays readable; the lit foreground brightens as it is sung.
         Text(
             text = part.text,
-            style = style.copy(color = YtmTokens.Text.copy(alpha = 0.42f), shadow = null),
+            style = style.copy(color = YtmTokens.TextDim, shadow = null),
         )
         // Lit foreground clipped progressively with soft edge
         if (litFraction > 0f) {

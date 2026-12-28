@@ -1,11 +1,14 @@
 package com.ytmrs.android.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -13,6 +16,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmrs.android.R
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Core visual design tokens matching `assets/themes/presets/ytm-rs.json` and `src/theme.rs`.
@@ -42,6 +48,61 @@ object YtmTokens {
     val PanelShape = RoundedCornerShape(RadiusPanel)
     val PlayerBarShape = RoundedCornerShape(RadiusPlayerBar)
     val SearchPillShape = RoundedCornerShape(RadiusSearchPill)
+}
+
+/** A fill and the text/icon color that reads on it at 4.5:1 or better. */
+data class AccentSurface(val container: Color, val content: Color)
+
+/** WCAG contrast ratio between two opaque colors (1..21). */
+fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance()
+    val lb = b.luminance()
+    return (max(la, lb) + 0.05f) / (min(la, lb) + 0.05f)
+}
+
+private fun mixColor(a: Color, b: Color, t: Float): Color = Color(
+    red = a.red + (b.red - a.red) * t,
+    green = a.green + (b.green - a.green) * t,
+    blue = a.blue + (b.blue - a.blue) * t,
+    alpha = 1f,
+)
+
+private val accentSurfaceCache = ConcurrentHashMap<Color, AccentSurface>()
+
+/**
+ * Accent fill plus readable on-accent content. Cover-art accents and presets are mostly
+ * bright enough for dark ink, but a dark or mid-tone accent gets light ink; if neither
+ * clears 4.5:1 the fill is nudged just enough toward white or black to clear it.
+ */
+fun accentSurface(accent: Color): AccentSurface = accentSurfaceCache.getOrPut(accent) {
+    val opaque = Color(accent.red, accent.green, accent.blue, alpha = 1f)
+    val darkContent = YtmTokens.Bg
+    val lightContent = YtmTokens.Text
+    val preferDark = contrastRatio(opaque, darkContent) >= contrastRatio(opaque, lightContent)
+    val content = if (preferDark) darkContent else lightContent
+    if (contrastRatio(opaque, content) >= 4.5f) {
+        AccentSurface(opaque, content)
+    } else {
+        // Lighten for dark ink (or darken for light ink) until the pair clears 4.5:1.
+        val toward = if (preferDark) Color.White else Color.Black
+        var lo = 0f
+        var hi = 1f
+        repeat(16) {
+            val mid = (lo + hi) / 2f
+            if (contrastRatio(mixColor(opaque, toward, mid), content) >= 4.5f) hi = mid else lo = mid
+        }
+        AccentSurface(mixColor(opaque, toward, hi), content)
+    }
+}
+
+fun accentContainerColor(accent: Color): Color = accentSurface(accent).container
+
+fun accentContentColor(accent: Color): Color = accentSurface(accent).content
+
+@Composable
+fun accentButtonColors(accent: Color): ButtonColors {
+    val surface = accentSurface(accent)
+    return ButtonDefaults.buttonColors(containerColor = surface.container, contentColor = surface.content)
 }
 
 /** Fixed accent choices (Settings › Accent color); "cover" follows the artwork. */
@@ -252,10 +313,12 @@ fun YtmTheme(
     appFont: String = "inter",
     content: @Composable () -> Unit,
 ) {
+    val accentSurface = accentSurface(accent)
     val colors = darkColorScheme(
-        primary = accent,
-        onPrimary = YtmTokens.Text,
-        secondary = accent,
+        primary = accentSurface.container,
+        onPrimary = accentSurface.content,
+        secondary = accentSurface.container,
+        onSecondary = accentSurface.content,
         background = YtmTokens.Bg,
         onBackground = YtmTokens.Text,
         surface = YtmTokens.GlassPanel,

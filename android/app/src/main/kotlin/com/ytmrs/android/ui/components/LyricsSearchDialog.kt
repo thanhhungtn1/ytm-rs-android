@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.ui.theme.accentButtonColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -215,7 +216,7 @@ fun LyricsSearchDialog(
                         }
                     },
                     enabled = !searching && savingKey == null,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                    colors = accentButtonColors(accent),
                 ) {
                     Text(if (searching) "Searching…" else "Search")
                 }

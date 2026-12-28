@@ -25,22 +25,32 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
@@ -61,13 +71,18 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,11 +94,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -116,6 +133,8 @@ import com.ytmrs.android.ui.components.formatVideoQualityLabel
 import com.ytmrs.android.ui.components.rememberUpNextListController
 import com.ytmrs.android.ui.screens.SharedRouteContent
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.ui.theme.accentContentColor
+import com.ytmrs.android.ui.theme.accentSurface
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -138,7 +157,10 @@ fun PhoneApp(
     onRequestRecognizeSong: (() -> Unit)? = null,
 ) {
     val hasTrack = playback.currentTrack != null
-    val bottomClearance = if (hasTrack) 154.dp else 88.dp
+    // Reserve the full floating chrome (mini player + bottom nav) plus the system
+    // navigation-bar inset, so the last list card can always scroll clear of it.
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomClearance = (if (hasTrack) 188.dp else 80.dp) + navBarBottom
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -146,82 +168,85 @@ fun PhoneApp(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            // Compact phone top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (ui.canGoBack) {
-                        IconButton(onClick = { vm.popBack() }, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = YtmTokens.Text)
+            // Compact phone top bar. Settings owns its page title (and back arrow), so
+            // this bar is skipped there instead of stacking a second "Settings" header.
+            if (ui.currentRoute != AppRoute.Settings) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (ui.canGoBack) {
+                            IconButton(onClick = { vm.popBack() }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = YtmTokens.Text)
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
+                        if (ui.currentRoute == AppRoute.Home) {
+                            YtmAppBrandRow()
+                        } else {
+                            Text(
+                                text = when (val route = ui.currentRoute) {
+                                    AppRoute.Home -> "Music"
+                                    AppRoute.Explore -> "Explore"
+                                    is AppRoute.Mood -> route.title
+                                    AppRoute.Search -> "Search"
+                                    AppRoute.Library -> "Library"
+                                    is AppRoute.Collection -> route.title
+                                    is AppRoute.Artist -> route.name
+                                    is AppRoute.SearchSection -> route.kind.replaceFirstChar { it.titlecase() }
+                                    AppRoute.Settings -> "Settings"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    if (ui.currentRoute == AppRoute.Home) {
-                        YtmAppBrandRow()
-                    } else {
-                        Text(
-                            text = when (val r = ui.currentRoute) {
-                                AppRoute.Home -> "Music"
-                                AppRoute.Explore -> "Explore"
-                                is AppRoute.Mood -> r.title
-                                AppRoute.Search -> "Search"
-                                AppRoute.Library -> "Library"
-                                is AppRoute.Collection -> r.title
-                                is AppRoute.Artist -> r.name
-                                is AppRoute.SearchSection -> r.kind.replaceFirstChar { it.titlecase() }
-                                AppRoute.Settings -> "Settings"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onRequestRecognizeSong != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onRequestRecognizeSong != null) {
+                            IconButton(
+                                onClick = onRequestRecognizeSong,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(YtmTokens.GlassBar),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Headphones,
+                                    contentDescription = stringResource(R.string.recognize_song_label),
+                                    tint = YtmTokens.Text,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         IconButton(
-                            onClick = onRequestRecognizeSong,
+                            onClick = { vm.pushRoute(AppRoute.Settings) },
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(YtmTokens.GlassBar),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Headphones,
-                                contentDescription = stringResource(R.string.recognize_song_label),
-                                tint = YtmTokens.Text,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    IconButton(
-                        onClick = { vm.pushRoute(AppRoute.Settings) },
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(YtmTokens.GlassBar),
-                    ) {
-                        if (ui.account.signedIn && !ui.account.avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = ui.account.avatarUrl,
-                                contentDescription = "Account",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (ui.account.signedIn) Icons.Rounded.Person else Icons.Rounded.Settings,
-                                contentDescription = "Settings",
-                                tint = YtmTokens.Text,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            if (ui.account.signedIn && !ui.account.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ui.account.avatarUrl,
+                                    contentDescription = "Account",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (ui.account.signedIn) Icons.Rounded.Person else Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    tint = YtmTokens.Text,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -343,8 +368,9 @@ private fun PhoneBottomNav(
         modifier = Modifier
             .fillMaxWidth()
             .height(64.dp)
-            .background(Color(0xD916121C))
-            .border(width = 0.5.dp, color = YtmTokens.GlassBorder),
+            .background(Color(0xFF16121C))
+            .border(width = 0.5.dp, color = YtmTokens.GlassBorder)
+            .selectableGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -365,14 +391,17 @@ private fun PhoneNavButton(
 ) {
     Column(
         modifier = Modifier
+            .widthIn(min = 48.dp)
+            .heightIn(min = 56.dp)
             .clip(YtmTokens.CardShape)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = if (selected) accent else YtmTokens.TextDim,
             modifier = Modifier.size(22.dp),
         )
@@ -408,9 +437,9 @@ private fun PhoneMiniPlayer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(96.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xCC1B1624))
+            .background(Color(0xFF1B1624))
             .border(1.dp, YtmTokens.GlassBorder, RoundedCornerShape(16.dp))
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
@@ -488,6 +517,7 @@ private fun PhoneMiniPlayer(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhoneNowPlayingSheet(
     vm: MainViewModel,
@@ -554,11 +584,11 @@ private fun PhoneNowPlayingSheet(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Header with swipe-down handle & pager pills
+        // Header: menu/close and track options stay on their own compact row...
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -570,49 +600,78 @@ private fun PhoneNowPlayingSheet(
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close", tint = YtmTokens.Text, modifier = Modifier.size(28.dp))
                 }
             }
-
-            // Scrollable pills: five tabs overflow a narrow cover screen (Z Fold closed),
-            // which used to push the selected pill off the edge.
-            val pillsState = androidx.compose.foundation.lazy.rememberLazyListState()
-            LaunchedEffect(pagerState.currentPage) {
-                runCatching { pillsState.animateScrollToItem(pagerState.currentPage) }
-            }
-            androidx.compose.foundation.lazy.LazyRow(
-                state = pillsState,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(YtmTokens.GlassBar)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                itemsIndexed(pagerPages) { idx, label ->
-                    val sel = pagerState.currentPage == idx
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(if (sel) YtmTokens.Text else Color.Transparent)
-                            .clickable {
-                                coroutineScope.launch { pagerState.animateScrollToPage(idx) }
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                color = if (sel) YtmTokens.Bg else YtmTokens.TextDim,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
             IconButton(onClick = { vm.openTrackMenu(track) }) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "Options", tint = YtmTokens.Text)
             }
         }
+
+        // ...and the destinations get their own full-width, scrollable tab strip with
+        // edge fades. The selected tab is scrolled fully into view with a neighbor visible.
+        val pillsState = rememberLazyListState()
+        LaunchedEffect(pagerState.currentPage, pagerPages.size) {
+            val target = (pagerState.currentPage - 1).coerceAtLeast(0)
+            runCatching { pillsState.animateScrollToItem(target) }
+        }
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LazyRow(
+                state = pillsState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                itemsIndexed(pagerPages) { idx, label ->
+                    val sel = pagerState.currentPage == idx
+                    val surface = accentSurface(accent)
+                    val shape = RoundedCornerShape(999.dp)
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(shape)
+                            .background(if (sel) surface.container else YtmTokens.GlassBar)
+                            .border(1.dp, if (sel) Color.Transparent else YtmTokens.GlassBorder, shape)
+                            .selectable(
+                                selected = sel,
+                                role = Role.Tab,
+                            ) {
+                                coroutineScope.launch { pagerState.animateScrollToPage(idx) }
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = if (sel) surface.content else YtmTokens.TextDim,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            if (pillsState.canScrollBackward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(28.dp)
+                        .height(48.dp)
+                        .background(Brush.horizontalGradient(listOf(Color(0xFF14101B), Color.Transparent))),
+                )
+            }
+            if (pillsState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(28.dp)
+                        .height(48.dp)
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF14101B)))),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
 
         HorizontalPager(
             state = pagerState,
@@ -697,8 +756,11 @@ private fun PhoneNowPlayingSheet(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.title,
-                                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
-                                        maxLines = 1,
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontSize = 22.sp,
+                                            lineHeight = 27.sp,
+                                        ),
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
@@ -758,130 +820,153 @@ private fun PhoneNowPlayingSheet(
                         visible = pagerState.currentPage == 2,
                     )
                     Column(modifier = Modifier.fillMaxSize()) {
+                        val sleepActive = playback.sleepAtSongEnd || playback.sleepTimerEndsAtMs > 0L
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(YtmTokens.GlassBar)
-                                    .clickable { showSleepDialog = true }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = when {
-                                        playback.sleepAtSongEnd -> "Sleep: end of song"
-                                        playback.sleepTimerEndsAtMs > 0L -> {
-                                            val mins = ((playback.sleepTimerEndsAtMs - System.currentTimeMillis() + 59_999) / 60_000).toInt()
-                                            "Sleep: ${mins}m"
-                                        }
-                                        else -> "Sleep timer"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = YtmTokens.Text,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(YtmTokens.GlassBar)
-                                    .clickable { showSpeedDialog = true }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = "Speed: ${uiState.speedPercent / 100.0}×",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = YtmTokens.Text,
-                                )
-                            }
-                        }
-                    Box(modifier = Modifier.weight(1f)) {
-                        LazyColumn(
-                            state = upNext.listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .nestedScroll(upNext.userScrollConnection)
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            itemsIndexed(
-                                items = playback.queue,
-                                key = { idx, qTrack -> "queue-${qTrack.id}-$idx" },
-                                contentType = { _, _ -> "track-row" },
-                            ) { idx, qTrack ->
-                                val isCurrent = idx == playback.currentIndex
-                                var dragOffsetY by remember(idx) { mutableFloatStateOf(0f) }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer { translationY = dragOffsetY }
-                                        .pointerInput(idx, playback.queue.size) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDrag = { change, amount ->
-                                                    change.consume()
-                                                    dragOffsetY += amount.y
-                                                },
-                                                onDragEnd = {
-                                                    val stepPx = 64.dp.toPx()
-                                                    val steps = (dragOffsetY / stepPx).roundToInt()
-                                                    dragOffsetY = 0f
-                                                    if (steps != 0) {
-                                                        vm.player.moveQueueItem(idx, (idx + steps).coerceIn(0, playback.queue.lastIndex))
-                                                    }
-                                                },
-                                                onDragCancel = { dragOffsetY = 0f },
-                                            )
-                                        }
-                                        .clip(YtmTokens.CardShape)
-                                        .background(if (isCurrent) accent.copy(alpha = 0.16f) else Color.Transparent)
-                                        .clickable { vm.player.jumpToQueueIndex(idx) }
-                                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    AsyncImage(
-                                        model = qTrack.thumbUrl,
-                                        contentDescription = qTrack.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(YtmTokens.ThumbShape),
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            qTrack.title,
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                color = if (isCurrent) accent else YtmTokens.Text,
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            qTrack.artists,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            UpNextControlChip(
+                                icon = Icons.Rounded.Bedtime,
+                                label = when {
+                                    playback.sleepAtSongEnd -> "Sleep: end of song"
+                                    playback.sleepTimerEndsAtMs > 0L -> {
+                                        val mins = ((playback.sleepTimerEndsAtMs - System.currentTimeMillis() + 59_999) / 60_000).toInt()
+                                        "Sleep: ${mins}m"
                                     }
-                                    if (!isCurrent) {
-                                        IconButton(onClick = { vm.player.removeFromQueue(idx) }) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = YtmTokens.TextDim)
+                                    else -> "Sleep timer"
+                                },
+                                active = sleepActive,
+                                accent = accent,
+                                onClick = { showSleepDialog = true },
+                            )
+                            UpNextControlChip(
+                                icon = Icons.Rounded.Speed,
+                                label = "Speed: ${uiState.speedPercent / 100.0}×",
+                                active = uiState.speedPercent != 100,
+                                accent = accent,
+                                onClick = { showSpeedDialog = true },
+                            )
+                        }
+                        Text(
+                            text = "Swipe a song to remove · Hold and drag to reorder",
+                            style = MaterialTheme.typography.bodySmall.copy(color = YtmTokens.TextFaint),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            LazyColumn(
+                                state = upNext.listState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(upNext.userScrollConnection)
+                                    .padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = 68.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = playback.queue,
+                                    key = { idx, qTrack -> "queue-${qTrack.id}-$idx" },
+                                    contentType = { _, _ -> "track-row" },
+                                ) { idx, qTrack ->
+                                    val isCurrent = idx == playback.currentIndex
+                                    var dragOffsetY by remember(idx) { mutableFloatStateOf(0f) }
+                                    val dismissState = rememberSwipeToDismissBoxState(
+                                        confirmValueChange = { value ->
+                                            if (value == SwipeToDismissBoxValue.EndToStart) {
+                                                vm.player.removeFromQueue(idx)
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
+                                    )
+                                    SwipeToDismissBox(
+                                        state = dismissState,
+                                        enableDismissFromStartToEnd = false,
+                                        backgroundContent = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(YtmTokens.CardShape)
+                                                    .background(Color(0xFFB3261E)),
+                                                contentAlignment = Alignment.CenterEnd,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = "Remove",
+                                                    tint = YtmTokens.Text,
+                                                    modifier = Modifier
+                                                        .padding(end = 20.dp)
+                                                        .size(22.dp),
+                                                )
+                                            }
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer { translationY = dragOffsetY }
+                                                .pointerInput(idx, playback.queue.size) {
+                                                    detectDragGesturesAfterLongPress(
+                                                        onDrag = { change, amount ->
+                                                            change.consume()
+                                                            dragOffsetY += amount.y
+                                                        },
+                                                        onDragEnd = {
+                                                            val stepPx = 64.dp.toPx()
+                                                            val steps = (dragOffsetY / stepPx).roundToInt()
+                                                            dragOffsetY = 0f
+                                                            if (steps != 0) {
+                                                                vm.player.moveQueueItem(idx, (idx + steps).coerceIn(0, playback.queue.lastIndex))
+                                                            }
+                                                        },
+                                                        onDragCancel = { dragOffsetY = 0f },
+                                                    )
+                                                }
+                                                .clip(YtmTokens.CardShape)
+                                                .background(if (isCurrent) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                                .clickable { vm.player.jumpToQueueIndex(idx) }
+                                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            AsyncImage(
+                                                model = qTrack.thumbUrl,
+                                                contentDescription = qTrack.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(YtmTokens.ThumbShape),
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    qTrack.title,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        color = if (isCurrent) accent else YtmTokens.Text,
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    qTrack.artists,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                            UpNextJumpToCurrentButton(
+                                visible = !upNext.followingCurrent && !upNext.currentVisible &&
+                                    playback.currentIndex in playback.queue.indices,
+                                accent = accent,
+                                onClick = upNext::jumpToCurrent,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp),
+                            )
                         }
-                        UpNextJumpToCurrentButton(
-                            visible = !upNext.followingCurrent && !upNext.currentVisible &&
-                                playback.currentIndex in playback.queue.indices,
-                            accent = accent,
-                            onClick = upNext::jumpToCurrent,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp),
-                        )
-                    }
                     }
                 }
                 3 -> {
@@ -999,6 +1084,45 @@ private fun PhoneNowPlayingSheet(
 }
 
 @Composable
+private fun UpNextControlChip(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    val surface = accentSurface(accent)
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(if (active) surface.container else YtmTokens.GlassBar)
+            .border(1.dp, if (active) Color.Transparent else YtmTokens.GlassBorder, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (active) surface.content else YtmTokens.TextDim,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = if (active) surface.content else YtmTokens.Text,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
 private fun PhoneStickyPlayerBar(vm: MainViewModel, playback: PlaybackState, accent: Color) {
     val positionMs by vm.positionMs.collectAsStateWithLifecycle()
     // Compact bar: thin timeline with inline times and smaller transports, so the
@@ -1006,7 +1130,7 @@ private fun PhoneStickyPlayerBar(vm: MainViewModel, playback: PlaybackState, acc
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xCC1B1624))
+            .background(Color(0xFF1B1624))
             .border(width = 0.5.dp, color = YtmTokens.GlassBorder)
             .padding(horizontal = 12.dp)
             .padding(top = 0.dp, bottom = 4.dp),

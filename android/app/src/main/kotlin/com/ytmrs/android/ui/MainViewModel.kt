@@ -969,9 +969,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeAudioSource(index: Int) {
         val current = _ui.value.audioSources.toMutableList()
         if (index !in current.indices) return
+        val previous = current.toList()
         val removed = current.removeAt(index)
         saveAudioSourcesList(current)
-        showToast("Removed ${removed.name}")
+        showToast("Removed ${removed.name}", actionLabel = "Undo") {
+            saveAudioSourcesList(previous)
+        }
     }
 
     fun setRememberSoundForCurrentTrack(remember: Boolean) {
@@ -1004,9 +1007,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unhideAllSongs() {
+        val previous = _ui.value.hiddenSongs
+        if (previous.isEmpty()) return
         repository.sessionStore.clearHiddenSongs()
         _ui.update { it.copy(hiddenSongs = emptySet()) }
-        showToast("Unhid all songs")
+        showToast("Unhid all songs", actionLabel = "Undo") {
+            previous.forEach { id -> repository.sessionStore.setSongHidden(id, true) }
+            _ui.update { it.copy(hiddenSongs = previous) }
+        }
     }
 
     fun setLyricsRomanization(on: Boolean) {
@@ -1093,7 +1101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val hidden = _ui.value.hiddenHomeSections + title
         repository.sessionStore.setHiddenHomeSections(hidden)
         _ui.update { it.copy(hiddenHomeSections = hidden) }
-        showToast("Hidden \u201C$title\u201D on Home")
+        showToast("Hidden \u201C$title\u201D on Home", actionLabel = "Undo") {
+            showHomeSection(title)
+        }
     }
 
     fun showHomeSection(title: String) {
@@ -2114,7 +2124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingToastAction = if (actionLabel != null) onAction else null
         _ui.update { it.copy(toastMessage = msg, toastActionLabel = actionLabel) }
         toastClearJob = viewModelScope.launch {
-            delay(if (actionLabel != null) 4_500L else 2_800L)
+            delay(if (actionLabel != null) 6_500L else 2_800L)
             pendingToastAction = null
             _ui.update { state ->
                 if (state.toastMessage == msg) state.copy(toastMessage = null, toastActionLabel = null) else state

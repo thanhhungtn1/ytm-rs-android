@@ -1,6 +1,7 @@
 package com.ytmrs.android.ui.screens
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,30 +18,46 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,11 +94,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -107,6 +127,9 @@ import com.ytmrs.android.ui.components.WikiCreditText
 import com.ytmrs.android.ui.theme.LyricsFontChoices
 import com.ytmrs.android.ui.theme.SpinningSpeedChoices
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.ui.theme.accentButtonColors
+import com.ytmrs.android.ui.theme.accentContentColor
+import com.ytmrs.android.ui.theme.accentSurface
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import com.ytmrs.android.updater.UpdateState
@@ -340,6 +363,14 @@ private fun HomeScreenBody(
         if (nearBottom) vm.loadMoreHome()
     }
 
+    // Curated card shelves lead; long track-only shelves follow, capped at 5
+    // rows with a "Show all" list so they cannot bury Today's Hits.
+    val visibleShelves = remember(feed.shelves, ui.hiddenHomeSections) {
+        feed.shelves
+            .filter { it.title !in ui.hiddenHomeSections }
+            .sortedBy { if (it.cards.isNotEmpty()) 0 else 1 }
+    }
+
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = 12.dp, bottom = bottomPadding),
@@ -355,7 +386,7 @@ private fun HomeScreenBody(
                 )
             }
         }
-        items(feed.shelves.filter { it.title !in ui.hiddenHomeSections }) { shelf ->
+        items(visibleShelves) { shelf ->
             ShelfSection(
                 shelf = shelf,
                 playback = playback,
@@ -365,11 +396,13 @@ private fun HomeScreenBody(
                 onPlayTrack = { tracks, idx -> vm.playTracksAndOpenNowPlaying(tracks, idx) },
                 onMoreTrack = vm::openTrackMenu,
                 onHideSection = vm::hideHomeSection,
+                maxTracks = 5,
             )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShelfSection(
     shelf: FfiShelf,
@@ -381,7 +414,9 @@ fun ShelfSection(
     onMoreTrack: (FfiTrack) -> Unit,
     onHideSection: ((String) -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
+    maxTracks: Int? = null,
 ) {
+    var showAllTracks by remember(shelf.title, shelf.tracks.size) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
         // Strapline eyebrow + channel thumb, suppressed on the account's own shelf
         // (desktop `shelf_header` with `own`).
@@ -423,8 +458,8 @@ fun ShelfSection(
                     }
                 }
                 if (onHideSection != null) {
-                    IconButton(onClick = { onHideSection(shelf.title) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.VisibilityOff, contentDescription = "Hide section", tint = YtmTokens.TextFaint, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = { onHideSection(shelf.title) }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.VisibilityOff, contentDescription = "Hide section", tint = YtmTokens.TextDim, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -465,11 +500,12 @@ fun ShelfSection(
             }
         }
         if (shelf.tracks.isNotEmpty()) {
+            val shownTracks = if (maxTracks != null) shelf.tracks.take(maxTracks) else shelf.tracks
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                shelf.tracks.forEachIndexed { idx, track ->
+                shownTracks.forEachIndexed { idx, track ->
                     YtmTrackRow(
                         track = track,
                         isPlayingThis = playback.currentTrack?.id == track.id,
@@ -479,8 +515,64 @@ fun ShelfSection(
                     )
                 }
             }
+            if (maxTracks != null && shelf.tracks.size > maxTracks) {
+                TextButton(
+                    onClick = { showAllTracks = true },
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                ) {
+                    Text(
+                        text = "Show all (${shelf.tracks.size})",
+                        color = accent,
+                    )
+                }
+            }
         }
         footer?.invoke()
+    }
+    if (showAllTracks) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAllTracks = false },
+            sheetState = sheetState,
+            containerColor = Color(0xFF1A1622),
+            contentColor = YtmTokens.Text,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+            ) {
+                Text(
+                    text = shelf.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 560.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    itemsIndexed(
+                        items = shelf.tracks,
+                        key = { idx, track -> "shelf-all-${track.id}-$idx" },
+                    ) { idx, track ->
+                        YtmTrackRow(
+                            track = track,
+                            isPlayingThis = playback.currentTrack?.id == track.id,
+                            accent = accent,
+                            onClick = {
+                                showAllTracks = false
+                                onPlayTrack(shelf.tracks, idx)
+                            },
+                            onMoreClick = { onMoreTrack(track) },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -761,7 +853,10 @@ private fun SearchScreenBody(
             item {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup()
+                        .padding(horizontal = 16.dp),
                 ) {
                     for ((scope, label) in listOf("everywhere" to "Everywhere", "library" to "Your library", "uploads" to "Your uploads")) {
                         val selected = ui.searchScope == scope
@@ -769,7 +864,7 @@ private fun SearchScreenBody(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (selected) YtmTokens.Text else YtmTokens.GlassBar)
-                                .clickable { vm.setSearchScope(scope) }
+                                .selectable(selected = selected, role = Role.Tab) { vm.setSearchScope(scope) }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                         ) {
                             Text(
@@ -1085,34 +1180,45 @@ private fun LibraryScreenBody(
             modifier = modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = bottomPadding),
         ) {
-            Spacer(modifier = Modifier.height(48.dp))
             Text(
                 text = "Sign in to see your library",
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineMedium,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "Playlists, liked songs, albums, and listening history sync with your YouTube Music account.",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge.copy(color = YtmTokens.TextDim),
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Sign-in opens Google's own page. Your cookie is stored encrypted on this device. ytm-rs is an unofficial client, not affiliated with YouTube or Google.",
+                style = MaterialTheme.typography.bodySmall.copy(color = YtmTokens.TextDim),
+            )
+            Spacer(modifier = Modifier.height(18.dp))
             Button(
                 onClick = onRequestSignIn,
-                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                colors = accentButtonColors(accent),
+                modifier = Modifier.fillMaxWidth(),
             ) {
+                Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text("Sign in with Google")
             }
+
+            Spacer(modifier = Modifier.height(30.dp))
+            Text(
+                text = "On this device",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Downloads play without an account and stay on this device.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             if (ui.downloadedTracks.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(28.dp))
-                Text(
-                    text = "Downloads",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.align(Alignment.Start),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
                 ui.downloadedTracks.forEachIndexed { idx, track ->
                     YtmTrackRow(
                         track = track,
@@ -1122,6 +1228,31 @@ private fun LibraryScreenBody(
                         onMoreClick = { vm.openTrackMenu(track) },
                         downloaded = true,
                     )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(YtmTokens.PanelShape)
+                        .background(YtmTokens.GlassPanel)
+                        .border(1.dp, YtmTokens.GlassBorder, YtmTokens.PanelShape)
+                        .padding(16.dp),
+                ) {
+                    Text(text = "No downloads yet", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Open a song's menu and choose Download to keep it here for offline listening.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.navigateTop(AppRoute.Search) }) {
+                            Text("Search music", color = YtmTokens.Text)
+                        }
+                        OutlinedButton(onClick = { vm.navigateTop(AppRoute.Explore) }) {
+                            Text("Explore", color = YtmTokens.Text)
+                        }
+                    }
                 }
             }
         }
@@ -1216,6 +1347,7 @@ private fun LibraryScreenBody(
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.selectableGroup(),
             ) {
                 itemsIndexed(tabs) { _, title ->
                     val selected = title == tab
@@ -1224,7 +1356,7 @@ private fun LibraryScreenBody(
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (selected) YtmTokens.Text else YtmTokens.GlassBar)
                             .border(1.dp, if (selected) accent else YtmTokens.GlassBorder, RoundedCornerShape(18.dp))
-                            .clickable { tab = title }
+                            .selectable(selected = selected, role = Role.Tab) { tab = title }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         Text(
@@ -1470,7 +1602,7 @@ private fun CollectionScreenBody(
                     ) {
                         Button(
                             onClick = { vm.playTracksAndOpenNowPlaying(col.tracks, 0) },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                            colors = accentButtonColors(accent),
                         ) {
                             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -1780,17 +1912,23 @@ fun EditPlaylistDialog(
                 maxLines = 4,
             )
             Text("Privacy", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .selectableGroup(),
+            ) {
                 for ((value, label) in listOf(null to "Keep current", "PRIVATE" to "Private", "UNLISTED" to "Unlisted", "PUBLIC" to "Public")) {
                     val selected = privacy == value
+                    val surface = accentSurface(accent)
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
-                            .clickable { privacy = value }
+                            .background(if (selected) surface.container else Color.White.copy(alpha = 0.08f))
+                            .selectable(selected = selected, role = Role.RadioButton) { privacy = value }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) Color.Black else YtmTokens.Text)
+                        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) surface.content else YtmTokens.Text)
                     }
                 }
             }
@@ -1815,7 +1953,7 @@ fun EditPlaylistDialog(
                         pendingCover?.let { vm.setPlaylistCover(col.id, it) }
                         onDismiss()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                    colors = accentButtonColors(accent),
                 ) {
                     Text("Save")
                 }
@@ -2005,7 +2143,7 @@ private fun ArtistScreenBody(
                     )
                     if (counts.isNotEmpty()) {
                         Text(
-                            text = counts.joinToString(" â€¢ "),
+                            text = counts.joinToString(" • "),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -2013,7 +2151,7 @@ private fun ArtistScreenBody(
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = { vm.playTracksAndOpenNowPlaying(artist.topSongs, 0) },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                            colors = accentButtonColors(accent),
                         ) {
                             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -2120,6 +2258,55 @@ private fun ArtistScreenBody(
     }
 }
 
+private enum class SettingsCategory(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+) {
+    ACCOUNT("account", "Account", "Google account and Premium status", Icons.Rounded.AccountCircle),
+    PLAYBACK("playback", "Playback", "Queue, video, ratings, and sound effects", Icons.Rounded.GraphicEq),
+    APPEARANCE("appearance", "Appearance", "Accent color, covers, and motion", Icons.Rounded.Palette),
+    LYRICS("lyrics", "Lyrics", "Display, timing, translation, and sources", Icons.Rounded.Lyrics),
+    LANGUAGE("language", "Language & region", "Song info and voice search", Icons.Rounded.Language),
+    CONNECTIONS("connections", "Connections", "ListenBrainz, proxy, and audio sources", Icons.Rounded.Link),
+    ADVANCED("advanced", "Advanced", "General, storage, history, and updates", Icons.Rounded.Tune),
+    ABOUT("about", "About", "App version and diagnostics", Icons.Rounded.Info),
+}
+
+private enum class SettingsPage(val key: String, val title: String, val parentKey: String?) {
+    INDEX("index", "Settings", null),
+    ACCOUNT("account", "Account", "index"),
+    PLAYBACK("playback", "Playback", "index"),
+    SOUND_EFFECTS("playback/sound", "Sound & effects", "playback"),
+    APPEARANCE("appearance", "Appearance", "index"),
+    LYRICS("lyrics", "Lyrics", "index"),
+    LYRICS_TIMING("lyrics/timing", "Lyrics timing", "lyrics"),
+    LYRICS_SOURCES("lyrics/sources", "Lyrics sources", "lyrics"),
+    LANGUAGE("language", "Language & region", "index"),
+    CONNECTIONS("connections", "Connections", "index"),
+    AUDIO_SOURCES("connections/sources", "Audio sources", "connections"),
+    ADVANCED("advanced", "Advanced", "index"),
+    ADVANCED_GENERAL("advanced/general", "General", "advanced"),
+    ADVANCED_STORAGE("advanced/storage", "Storage & downloads", "advanced"),
+    ADVANCED_HISTORY("advanced/history", "Listening history", "advanced"),
+    ADVANCED_UPDATES("advanced/updates", "Updates", "advanced"),
+    ABOUT("about", "About", "index"),
+    ;
+
+    companion object {
+        fun fromKey(key: String): SettingsPage = entries.firstOrNull { it.key == key } ?: INDEX
+    }
+}
+
+private data class SettingsSearchEntry(
+    val title: String,
+    val category: SettingsCategory,
+    val page: SettingsPage,
+    val subtitle: String? = null,
+    val keywords: String = "",
+)
+
 @Composable
 private fun SettingsScreenBody(
     vm: MainViewModel,
@@ -2131,735 +2318,965 @@ private fun SettingsScreenBody(
     onRequestSignIn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = modifier.fillMaxSize(),
-    ) {
-        item {
-            Text(text = "Settings", style = MaterialTheme.typography.headlineMedium)
-        }
+    var query by remember { mutableStateOf("") }
+    var pageKey by remember { mutableStateOf(SettingsPage.INDEX.key) }
+    val page = SettingsPage.fromKey(pageKey)
+    val goBack = {
+        pageKey = page.parentKey ?: SettingsPage.INDEX.key
+    }
+    BackHandler(enabled = page != SettingsPage.INDEX || query.isNotEmpty()) {
+        if (page != SettingsPage.INDEX) goBack() else query = ""
+    }
 
-        item {
-            SettingsCard {
-                Text(text = "Account", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(6.dp))
-                if (ui.account.signedIn) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = ui.account.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(text = "Signed in with Google", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        OutlinedButton(onClick = vm::signOut) {
-                            Text("Sign out", color = YtmTokens.Text)
+    Column(modifier = modifier.fillMaxSize()) {
+        if (page == SettingsPage.INDEX) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 16.dp, top = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (ui.canGoBack) {
+                        IconButton(onClick = { vm.popBack() }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = YtmTokens.Text,
+                            )
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SettingsToggleRow(
-                        title = "My account has YouTube Music Premium",
-                        subtitle = "Use the built-in signed-in player if your membership isn't recognized automatically",
-                        checked = ui.premiumOverride,
-                        accent = accent,
-                        onCheckedChange = vm::setPremiumOverride,
-                    )
-                } else {
                     Text(
-                        text = "Sign in to access your feed, playlists, and library.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier.padding(start = if (ui.canGoBack) 4.dp else 8.dp),
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = onRequestSignIn,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
-                    ) {
-                        Text("Sign in with Google")
-                    }
                 }
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = stringResource(R.string.song_info_title), style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(8.dp))
-                val languageLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.contentLanguage }?.label
-                    ?: ui.contentLanguage
-                val countryLabel = ui.contentCountryOptions.firstOrNull { it.code == ui.contentCountry }?.label
-                    ?: ui.contentCountry
-                val autoText = stringResource(R.string.song_info_auto)
-                val autoLanguageLabel = if (ui.contentLocaleAuto) "$autoText â€” $languageLabel" else autoText
-                val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText â€” $countryLabel" else autoText
-                SongInfoPickerRow(
-                    title = stringResource(R.string.song_info_language_title),
-                    currentLabel = languageLabel,
-                    options = listOf(null to autoLanguageLabel) +
-                        ui.contentLanguageOptions.map { it.code to it.label },
-                    selectedCode = if (ui.contentLocaleAuto) null else ui.contentLanguage,
-                    accent = accent,
-                    onSelect = { code ->
-                        if (code == null) vm.useAutoContentLocale() else vm.setContentLanguage(code)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search settings") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = YtmTokens.TextDim)
                     },
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                SongInfoPickerRow(
-                    title = stringResource(R.string.song_info_country_title),
-                    currentLabel = countryLabel,
-                    options = listOf(null to autoCountryLabel) +
-                        ui.contentCountryOptions.map { it.code to it.label },
-                    selectedCode = if (ui.contentLocaleAuto) null else ui.contentCountry,
-                    accent = accent,
-                    onSelect = { code ->
-                        if (code == null) vm.useAutoContentLocale() else vm.setContentCountry(code)
-                    },
-                )
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Appearance", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                SongInfoPickerRow(
-                    title = "Accent color",
-                    currentLabel = com.ytmrs.android.ui.theme.ACCENT_LABELS[ui.accentOverride] ?: "Cover art",
-                    options = listOf("cover" to "Cover art") + com.ytmrs.android.ui.theme.ACCENT_CHOICES.map { it.first to (com.ytmrs.android.ui.theme.ACCENT_LABELS[it.first] ?: it.first) },
-                    selectedCode = ui.accentOverride,
-                    accent = accent,
-                    onSelect = { code -> vm.setAccentOverride(code ?: "cover") },
-                )
-                SongInfoPickerRow(
-                    title = "App font",
-                    currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.appFont }?.second ?: "Inter",
-                    options = LyricsFontChoices.map { it.first to it.second },
-                    selectedCode = ui.appFont,
-                    accent = accent,
-                    onSelect = { code -> vm.setAppFont(code ?: "inter") },
-                )
-                SongInfoPickerRow(
-                    title = "Now playing cover",
-                    currentLabel = com.ytmrs.android.ui.theme.NowPlayingCoverChoices.firstOrNull { it.first == ui.nowPlayingCover }?.second ?: "Spinning record",
-                    options = com.ytmrs.android.ui.theme.NowPlayingCoverChoices,
-                    selectedCode = ui.nowPlayingCover,
-                    accent = accent,
-                    onSelect = { code -> vm.setNowPlayingCover(code ?: "record") },
-                )
-                if (ui.nowPlayingCover == "record") {
-                    SongInfoPickerRow(
-                        title = "Spinning speed",
-                        currentLabel = SpinningSpeedChoices.firstOrNull { it.first == ui.spinningSpeedSecs }?.second ?: "60s per turn",
-                        options = SpinningSpeedChoices.map { it.first.toString() to it.second },
-                        selectedCode = ui.spinningSpeedSecs.toString(),
-                        accent = accent,
-                        onSelect = { code -> vm.setSpinningSpeedSecs(code?.toIntOrNull() ?: 60) },
-                    )
-                }
-                SettingsToggleRow(
-                    title = "Ambient light",
-                    checked = ui.ambientLight,
-                    accent = accent,
-                    onCheckedChange = vm::setAmbientLight,
-                )
-                SettingsToggleRow(
-                    title = "Animated covers",
-                    subtitle = "Apple Music clips; sends song title and artist there",
-                    checked = ui.animatedCovers,
-                    accent = accent,
-                    onCheckedChange = vm::setAnimatedCovers,
-                )
-                SettingsToggleRow(
-                    title = "Reduce background motion",
-                    checked = ui.reduceMotion,
-                    accent = accent,
-                    onCheckedChange = vm::setReduceMotion,
-                )
-                if (isCarBox) {
-                    SettingsToggleRow(
-                        title = "Car high-contrast glass",
-                        checked = ui.highContrastCarMode,
-                        accent = accent,
-                        onCheckedChange = vm::setHighContrastCarMode,
-                    )
-                }
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Lyrics", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                SongInfoPickerRow(
-                    title = "Lyrics font",
-                    currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.lyricsFont }?.second ?: "Inter",
-                    options = LyricsFontChoices.map { it.first to it.second },
-                    selectedCode = ui.lyricsFont,
-                    accent = accent,
-                    onSelect = { code -> vm.setLyricsFont(code ?: "inter") },
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Romanization",
-                    checked = ui.lyricsRomanization,
-                    accent = accent,
-                    onCheckedChange = vm::setLyricsRomanization,
-                )
-                SettingsToggleRow(
-                    title = "Romanized lines only",
-                    checked = ui.lyricsRomanizedOnly,
-                    accent = accent,
-                    onCheckedChange = vm::setLyricsRomanizedOnly,
-                )
-                SettingsToggleRow(
-                    title = "Translation",
-                    checked = ui.lyricsTranslation,
-                    accent = accent,
-                    onCheckedChange = vm::setLyricsTranslation,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                SongInfoPickerRow(
-                    title = "Translate into",
-                    currentLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.lyricsTargetLanguage }?.label ?: ui.lyricsTargetLanguage,
-                    options = ui.contentLanguageOptions.map { it.code to it.label },
-                    selectedCode = ui.lyricsTargetLanguage,
-                    accent = accent,
-                    onSelect = { code -> if (code != null) vm.setLyricsTargetLanguage(code) },
-                )
-                if (ui.contentLanguageOptions.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Skip translation for", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
-                    Text(
-                        "Languages you understand won't be translated.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = YtmTokens.TextFaint,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val langOptions = remember(ui.contentLanguageOptions) {
-                        ui.contentLanguageOptions.distinctBy {
-                            com.ytmrs.android.auth.SessionStore.normalizeLangBase(it.code) ?: it.code
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = YtmTokens.TextDim)
+                            }
                         }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(langOptions, key = { it.code }) { opt ->
-                            val base = com.ytmrs.android.auth.SessionStore.normalizeLangBase(opt.code)
-                            val selected = base != null && base in ui.lyricsSkipLanguages
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
-                                    .border(1.dp, if (selected) accent else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
-                                    .clickable { vm.toggleLyricsSkipLanguage(opt.code) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = opt.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        color = if (selected) Color.Black else YtmTokens.Text,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = goBack, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = YtmTokens.Text,
+                    )
+                }
+                Text(
+                    text = page.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+        }
+
+        if (page == SettingsPage.INDEX && query.isNotBlank()) {
+            val results = settingsSearchEntries(ui, playback, isCarBox).filter { entry ->
+                val haystack = "${entry.title} ${entry.category.title} ${entry.subtitle.orEmpty()} ${entry.keywords}".lowercase()
+                query.trim().lowercase().split(Regex("\\s+")).all { token -> haystack.contains(token) }
+            }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (results.isEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(vertical = 24.dp)) {
+                            Text(
+                                text = "No settings match \u201C${query.trim()}\u201D",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = YtmTokens.TextDim,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(onClick = { query = "" }) {
+                                Text("Clear search", color = accent)
                             }
                         }
                     }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "NetEase lyrics",
-                    checked = ui.neteaseLyrics,
-                    accent = accent,
-                    onCheckedChange = vm::setNetEaseLyrics,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                SettingsStepperRow(
-                    title = "Text size",
-                    valueLabel = "${ui.lyricsTextSizePercent}%",
-                    onMinus = { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent - 10) },
-                    onPlus = { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent + 10) },
-                )
-                SongInfoPickerRow(
-                    title = "Line weight",
-                    currentLabel = when (ui.lyricsLineWeight) {
-                        "light" -> "Light"; "regular" -> "Regular"; "medium" -> "Medium"
-                        "semibold" -> "Semibold"; "bold" -> "Bold"; "extra-bold" -> "Extra bold"
-                        else -> "App default"
-                    },
-                    options = listOf(
-                        "theme" to "App default", "light" to "Light", "regular" to "Regular",
-                        "medium" to "Medium", "semibold" to "Semibold", "bold" to "Bold", "extra-bold" to "Extra bold",
-                    ),
-                    selectedCode = ui.lyricsLineWeight,
-                    accent = accent,
-                    onSelect = { code -> vm.setLyricsLineWeight(code ?: "theme") },
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsStepperRow(
-                    title = "Translation size",
-                    valueLabel = "${ui.lyricsTranslationSizePercent}%",
-                    onMinus = { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent - 10) },
-                    onPlus = { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent + 10) },
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("Lyrics timing", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
-                Text(
-                    "Positive shows lyrics later.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = YtmTokens.TextFaint,
-                )
-                SettingsStepperRow(
-                    title = "Timing offset",
-                    valueLabel = offsetLabel(ui.lyricsOffsetMs),
-                    onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs - 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) },
-                    onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs + 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) },
-                )
-                SettingsStepperRow(
-                    title = "Word-synced trim",
-                    valueLabel = offsetLabel(ui.lyricsWordTrimMs),
-                    onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs - 100, ui.lyricsLineTrimMs) },
-                    onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs + 100, ui.lyricsLineTrimMs) },
-                )
-                SettingsStepperRow(
-                    title = "Line-synced trim",
-                    valueLabel = offsetLabel(ui.lyricsLineTrimMs),
-                    onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs - 100) },
-                    onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs + 100) },
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("Lyrics sources", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
-                Text(
-                    "Tried in this order; off skips a source.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = YtmTokens.TextFaint,
-                )
-                for ((key, label) in LYRICS_PROVIDERS) {
-                    SettingsToggleRow(
-                        title = label,
-                        checked = key !in ui.lyricsDisabledProviders,
-                        accent = accent,
-                        onCheckedChange = { on -> vm.setLyricsProviderEnabled(key, on) },
-                    )
-                }
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Playback", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Autoplay",
-                    checked = ui.autoplay,
-                    accent = accent,
-                    onCheckedChange = vm::setAutoplay,
-                )
-                SettingsToggleRow(
-                    title = "Smart shuffle",
-                    checked = ui.smartShuffle,
-                    accent = accent,
-                    onCheckedChange = vm::setSmartShuffle,
-                )
-                SettingsToggleRow(
-                    title = "Resume playback when the app opens",
-                    checked = ui.resumeOnOpen,
-                    accent = accent,
-                    onCheckedChange = vm::setResumeOnOpen,
-                )
-                SettingsToggleRow(
-                    title = "Pick up the queue from other devices",
-                    checked = ui.pickUpQueue,
-                    accent = accent,
-                    onCheckedChange = vm::setPickUpQueue,
-                )
-                SettingsToggleRow(
-                    title = "Fade when pausing",
-                    checked = ui.fadeWhenPausing,
-                    accent = accent,
-                    onCheckedChange = vm::setFadeWhenPausing,
-                )
-                SettingsToggleRow(
-                    title = "Keep the screen on while music plays",
-                    checked = ui.keepScreenOn,
-                    accent = accent,
-                    onCheckedChange = vm::setKeepScreenOn,
-                )
-                SettingsToggleRow(
-                    title = "Hide explicit songs",
-                    checked = ui.hideExplicit,
-                    accent = accent,
-                    onCheckedChange = vm::setHideExplicit,
-                )
-                SettingsToggleRow(
-                    title = "Show podcasts",
-                    checked = ui.showPodcasts,
-                    accent = accent,
-                    onCheckedChange = vm::setShowPodcasts,
-                )
-                SettingsToggleRow(
-                    title = "Show comments",
-                    checked = ui.showComments,
-                    accent = accent,
-                    onCheckedChange = vm::setShowComments,
-                )
-                SettingsToggleRow(
-                    title = "Restricted Mode",
-                    checked = ui.restrictedMode,
-                    accent = accent,
-                    onCheckedChange = vm::setRestrictedMode,
-                )
-                if (ui.hiddenSongs.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Hidden songs (${ui.hiddenSongs.size})",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = YtmTokens.Text,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = vm::unhideAllSongs) {
-                            Text("Unhide all", color = accent)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Song ratings", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Dislike button in the player",
-                    checked = ui.showDislikeButton,
-                    accent = accent,
-                    onCheckedChange = vm::setShowDislikeButton,
-                )
-                SettingsToggleRow(
-                    title = "Rating icons in song lists",
-                    checked = ui.ratingIconsInLists,
-                    accent = accent,
-                    onCheckedChange = vm::setRatingIconsInLists,
-                )
-                SettingsToggleRow(
-                    title = "Dim disliked songs",
-                    checked = ui.dimDisliked,
-                    accent = accent,
-                    onCheckedChange = vm::setDimDisliked,
-                )
-                SettingsToggleRow(
-                    title = "Dislike skips to the next track",
-                    checked = ui.skipDisliked,
-                    accent = accent,
-                    onCheckedChange = vm::setSkipDisliked,
-                )
-                SettingsToggleRow(
-                    title = "Hold to remove like",
-                    checked = ui.holdToRemoveLike,
-                    accent = accent,
-                    onCheckedChange = vm::setHoldToRemoveLike,
-                )
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Sound", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                SongInfoPickerRow(
-                    title = "Volume normalization",
-                    currentLabel = when (ui.normalization) {
-                        "loud" -> "Loud"
-                        "quiet" -> "Quiet"
-                        "off" -> "Off"
-                        else -> "Normal"
-                    },
-                    options = listOf("off" to "Off", "normal" to "Normal", "loud" to "Loud", "quiet" to "Quiet"),
-                    selectedCode = ui.normalization,
-                    accent = accent,
-                    onSelect = { code -> vm.setNormalization(code ?: "normal") },
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Equalizer",
-                    checked = ui.eqEnabled,
-                    accent = accent,
-                    onCheckedChange = vm::setEqEnabled,
-                )
-                if (ui.eqEnabled) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SongInfoPickerRow(
-                        title = "EQ preset",
-                        currentLabel = com.ytmrs.android.media.SoundPresets.labelFor(ui.eqPreset),
-                        options = com.ytmrs.android.media.SoundPresets.PRESETS.map { it.first to it.second },
-                        selectedCode = ui.eqPreset,
-                        accent = accent,
-                        onSelect = { code -> vm.setEqPreset(code ?: "flat") },
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-                Text("Speed and effects", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
-                Text(
-                    "Lyrics stay in time.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = YtmTokens.TextFaint,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf(50, 75, 90, 100, 110, 125, 150, 175, 200)) { pct ->
-                        val selected = ui.speedPercent == pct
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, if (selected) accent else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
-                                .clickable { vm.setSpeedPercent(pct) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Text("${pct / 100.0}×", style = MaterialTheme.typography.labelLarge.copy(color = if (selected) Color.Black else YtmTokens.Text, fontWeight = FontWeight.SemiBold))
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Keep the pitch",
-                    checked = ui.keepPitch,
-                    accent = accent,
-                    onCheckedChange = vm::setKeepPitch,
-                )
-                SettingsStepperRow(
-                    title = "Transpose",
-                    valueLabel = "${ui.transposeSemitones} st",
-                    onMinus = { vm.setTransposeSemitones(ui.transposeSemitones - 1) },
-                    onPlus = { vm.setTransposeSemitones(ui.transposeSemitones + 1) },
-                )
-                SongInfoPickerRow(
-                    title = "Reverb",
-                    currentLabel = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS.firstOrNull { it.first == ui.reverbPreset }?.second ?: "Off",
-                    options = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS,
-                    selectedCode = ui.reverbPreset,
-                    accent = accent,
-                    onSelect = { code -> vm.setReverbPreset(code ?: "off") },
-                )
-                if (ui.rememberedSongSounds.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Remembered songs (${ui.rememberedSongSounds.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = YtmTokens.TextDim,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = vm::forgetAllSongSounds) {
-                            Text("Forget all", color = accent)
-                        }
-                    }
-                    ui.rememberedSongSounds.forEach { (id, ov) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                } else {
+                    itemsIndexed(results) { _, entry ->
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = ov.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = YtmTokens.Text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (ov.artists.isNotBlank()) {
-                                    Text(
-                                        text = ov.artists,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = YtmTokens.TextDim,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(YtmTokens.GlassPanel)
+                                .border(1.dp, YtmTokens.GlassBorder, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    query = ""
+                                    pageKey = entry.page.key
                                 }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                        ) {
+                            Text(
+                                text = entry.category.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = YtmTokens.TextFaint,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = YtmTokens.TextDim,
+                                )
                             }
-                            TextButton(onClick = { vm.forgetSongSound(id) }) {
-                                Text("Forget", color = YtmTokens.TextDim)
+                            entry.subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = YtmTokens.TextDim,
+                                )
                             }
                         }
                     }
                 }
             }
+        } else if (page == SettingsPage.INDEX) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+            ) {
+                item {
+                    SettingsCard {
+                        SettingsCategory.entries.forEachIndexed { idx, category ->
+                            if (idx > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(YtmTokens.GlassBorder),
+                                )
+                            }
+                            SettingsCategoryRow(category, accent) {
+                                pageKey = category.key
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            when (page) {
+                SettingsPage.ACCOUNT -> SettingsAccountPage(vm, ui, accent, bottomPadding, onRequestSignIn)
+                SettingsPage.PLAYBACK -> SettingsPlaybackPage(vm, ui, playback, accent, bottomPadding) { pageKey = it.key }
+                SettingsPage.SOUND_EFFECTS -> SettingsSoundEffectsPage(vm, ui, accent, bottomPadding)
+                SettingsPage.APPEARANCE -> SettingsAppearancePage(vm, ui, accent, bottomPadding, isCarBox)
+                SettingsPage.LYRICS -> SettingsLyricsPage(vm, ui, accent, bottomPadding) { pageKey = it.key }
+                SettingsPage.LYRICS_TIMING -> SettingsLyricsTimingPage(vm, ui, bottomPadding)
+                SettingsPage.LYRICS_SOURCES -> SettingsLyricsSourcesPage(vm, ui, accent, bottomPadding)
+                SettingsPage.LANGUAGE -> SettingsLanguagePage(vm, ui, accent, bottomPadding)
+                SettingsPage.CONNECTIONS -> SettingsConnectionsPage(vm, ui, accent, bottomPadding) { pageKey = it.key }
+                SettingsPage.AUDIO_SOURCES -> SettingsAudioSourcesPage(vm, ui, accent, bottomPadding)
+                SettingsPage.ADVANCED -> SettingsAdvancedPage(ui, accent, bottomPadding) { pageKey = it.key }
+                SettingsPage.ADVANCED_GENERAL -> SettingsAdvancedGeneralPage(vm, ui, accent, bottomPadding)
+                SettingsPage.ADVANCED_STORAGE -> SettingsAdvancedStoragePage(vm, ui, accent, bottomPadding)
+                SettingsPage.ADVANCED_HISTORY -> SettingsAdvancedHistoryPage(vm, ui, accent, bottomPadding)
+                SettingsPage.ADVANCED_UPDATES -> SettingsAdvancedUpdatesPage(vm, ui, accent, bottomPadding)
+                SettingsPage.ABOUT -> SettingsAboutPage(ui, bottomPadding)
+                SettingsPage.INDEX -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    category: SettingsCategory,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = category.icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = category.title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = category.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextDim,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = YtmTokens.TextDim,
+        )
+    }
+}
+
+@Composable
+private fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    value: String? = null,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle.isNotBlank()) {
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextDim)
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 110.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = YtmTokens.TextDim,
+        )
+    }
+}
+
+@Composable
+private fun SettingsPageScroll(
+    bottomPadding: Dp,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun DestructiveConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1A1622),
+        titleContentColor = YtmTokens.Text,
+        textContentColor = YtmTokens.TextDim,
+        title = { Text(text = title) },
+        text = { Text(text = message) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(text = confirmLabel, color = Color(0xFFFF6B6B), fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Cancel", color = YtmTokens.TextDim)
+            }
+        },
+    )
+}
+
+@Composable
+private fun SettingsAccountPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+    onRequestSignIn: () -> Unit,
+) {
+    var confirmSignOut by remember { mutableStateOf(false) }
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "Google account", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            if (ui.account.signedIn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = ui.account.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(text = "Signed in with Google", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    OutlinedButton(onClick = { confirmSignOut = true }) {
+                        Text("Sign out", color = Color(0xFFFF6B6B))
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "My account has YouTube Music Premium",
+                    subtitle = "Use the built-in signed-in player if your membership isn't recognized automatically",
+                    checked = ui.premiumOverride,
+                    accent = accent,
+                    onCheckedChange = vm::setPremiumOverride,
+                )
+            } else {
+                Text(
+                    text = "Sign in to access your feed, playlists, and library. Sign-in opens Google's own page and your cookie is stored encrypted on this device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onRequestSignIn,
+                    colors = accentButtonColors(accent),
+                ) {
+                    Text("Sign in with Google")
+                }
+            }
+        }
+    }
+    if (confirmSignOut) {
+        DestructiveConfirmDialog(
+            title = "Sign out?",
+            message = "You'll need to sign in with Google again to see your feed, playlists, and library on this device.",
+            confirmLabel = "Sign out",
+            onConfirm = {
+                confirmSignOut = false
+                vm.signOut()
+            },
+            onDismiss = { confirmSignOut = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsPlaybackPage(
+    vm: MainViewModel,
+    ui: UiState,
+    playback: PlaybackState,
+    accent: Color,
+    bottomPadding: Dp,
+    onOpenPage: (SettingsPage) -> Unit,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "Queue & playback", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsToggleRow(
+                title = "Autoplay",
+                checked = ui.autoplay,
+                accent = accent,
+                onCheckedChange = vm::setAutoplay,
+            )
+            SettingsToggleRow(
+                title = "Smart shuffle",
+                checked = ui.smartShuffle,
+                accent = accent,
+                onCheckedChange = vm::setSmartShuffle,
+            )
+            SettingsToggleRow(
+                title = "Resume playback when the app opens",
+                checked = ui.resumeOnOpen,
+                accent = accent,
+                onCheckedChange = vm::setResumeOnOpen,
+            )
+            SettingsToggleRow(
+                title = "Pick up the queue from other devices",
+                checked = ui.pickUpQueue,
+                accent = accent,
+                onCheckedChange = vm::setPickUpQueue,
+            )
+            SettingsToggleRow(
+                title = "Fade when pausing",
+                checked = ui.fadeWhenPausing,
+                accent = accent,
+                onCheckedChange = vm::setFadeWhenPausing,
+            )
+            SettingsToggleRow(
+                title = "Keep the screen on while music plays",
+                checked = ui.keepScreenOn,
+                accent = accent,
+                onCheckedChange = vm::setKeepScreenOn,
+            )
+            SettingsToggleRow(
+                title = "Hide explicit songs",
+                checked = ui.hideExplicit,
+                accent = accent,
+                onCheckedChange = vm::setHideExplicit,
+            )
+            SettingsToggleRow(
+                title = "Show podcasts",
+                checked = ui.showPodcasts,
+                accent = accent,
+                onCheckedChange = vm::setShowPodcasts,
+            )
+            SettingsToggleRow(
+                title = "Show comments",
+                checked = ui.showComments,
+                accent = accent,
+                onCheckedChange = vm::setShowComments,
+            )
+            SettingsToggleRow(
+                title = "Restricted Mode",
+                checked = ui.restrictedMode,
+                accent = accent,
+                onCheckedChange = vm::setRestrictedMode,
+            )
+            if (ui.hiddenSongs.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Hidden songs (${ui.hiddenSongs.size})",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = YtmTokens.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = vm::unhideAllSongs) {
+                        Text("Unhide all", color = accent)
+                    }
+                }
+            }
         }
 
-        item {
-            SettingsCard {
-                Text(text = "Audio sources", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Optional add-on servers checked before YouTube Music. The app comes with none.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = YtmTokens.TextFaint,
-                )
+        SettingsCard {
+            SettingsNavRow(
+                title = "Sound & effects",
+                subtitle = "Volume normalization, equalizer, speed, pitch, transpose, and reverb",
+                accent = accent,
+                icon = Icons.Rounded.GraphicEq,
+                onClick = { onOpenPage(SettingsPage.SOUND_EFFECTS) },
+            )
+        }
+
+        SettingsCard {
+            Text(text = "Song ratings", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsToggleRow(
+                title = "Dislike button in the player",
+                checked = ui.showDislikeButton,
+                accent = accent,
+                onCheckedChange = vm::setShowDislikeButton,
+            )
+            SettingsToggleRow(
+                title = "Rating icons in song lists",
+                checked = ui.ratingIconsInLists,
+                accent = accent,
+                onCheckedChange = vm::setRatingIconsInLists,
+            )
+            SettingsToggleRow(
+                title = "Dim disliked songs",
+                checked = ui.dimDisliked,
+                accent = accent,
+                onCheckedChange = vm::setDimDisliked,
+            )
+            SettingsToggleRow(
+                title = "Dislike skips to the next track",
+                checked = ui.skipDisliked,
+                accent = accent,
+                onCheckedChange = vm::setSkipDisliked,
+            )
+            SettingsToggleRow(
+                title = "Hold to remove like",
+                checked = ui.holdToRemoveLike,
+                accent = accent,
+                onCheckedChange = vm::setHoldToRemoveLike,
+            )
+        }
+
+        SettingsCard {
+            Text(text = "Video", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            SettingsToggleRow(
+                title = "Play songs, not music videos",
+                checked = ui.songsNotVideos,
+                accent = accent,
+                onCheckedChange = vm::setSongsNotVideos,
+            )
+            SettingsToggleRow(
+                title = "Show music videos",
+                checked = ui.showMusicVideos,
+                accent = accent,
+                onCheckedChange = vm::setShowMusicVideos,
+            )
+            SettingsToggleRow(
+                title = "Hide videos in search",
+                checked = ui.hideVideosInSearch,
+                accent = accent,
+                onCheckedChange = vm::setHideVideosInSearch,
+            )
+            SettingsToggleRow(
+                title = "Skip non-music parts",
+                checked = ui.skipNonMusic,
+                accent = accent,
+                onCheckedChange = vm::setSkipNonMusic,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Video quality", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
+            Spacer(modifier = Modifier.height(6.dp))
+            val presets = listOf(
+                0 to "Auto (1080p)",
+                2160 to "2160p (4K)",
+                1440 to "1440p",
+                1080 to "1080p",
+                720 to "720p",
+                480 to "480p",
+                360 to "360p",
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.selectableGroup(),
+            ) {
+                items(presets) { (h, label) ->
+                    val selected = playback.preferredVideoQuality == h
+                    val surface = accentSurface(accent)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) surface.container else Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, if (selected) surface.container else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
+                            .selectable(selected = selected, role = Role.RadioButton) { vm.setVideoQuality(h) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = if (selected) surface.content else YtmTokens.Text,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSoundEffectsPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    var confirmForgetAll by remember { mutableStateOf(false) }
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "Volume & equalizer", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            SongInfoPickerRow(
+                title = "Volume normalization",
+                currentLabel = when (ui.normalization) {
+                    "loud" -> "Loud"
+                    "quiet" -> "Quiet"
+                    "off" -> "Off"
+                    else -> "Normal"
+                },
+                options = listOf("off" to "Off", "normal" to "Normal", "loud" to "Loud", "quiet" to "Quiet"),
+                selectedCode = ui.normalization,
+                accent = accent,
+                onSelect = { code -> vm.setNormalization(code ?: "normal") },
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Equalizer",
+                checked = ui.eqEnabled,
+                accent = accent,
+                onCheckedChange = vm::setEqEnabled,
+            )
+            if (ui.eqEnabled) {
                 Spacer(modifier = Modifier.height(8.dp))
-                ui.audioSources.forEachIndexed { idx, src ->
-                    Column(
+                SongInfoPickerRow(
+                    title = "EQ preset",
+                    currentLabel = com.ytmrs.android.media.SoundPresets.labelFor(ui.eqPreset),
+                    options = com.ytmrs.android.media.SoundPresets.PRESETS.map { it.first to it.second },
+                    selectedCode = ui.eqPreset,
+                    accent = accent,
+                    onSelect = { code -> vm.setEqPreset(code ?: "flat") },
+                )
+            }
+        }
+
+        SettingsCard {
+            Text(text = "Speed and effects", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "Lyrics stay in time.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.selectableGroup(),
+            ) {
+                items(listOf(50, 75, 90, 100, 110, 125, 150, 175, 200)) { pct ->
+                    val selected = ui.speedPercent == pct
+                    val surface = accentSurface(accent)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) surface.container else Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, if (selected) surface.container else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
+                            .selectable(selected = selected, role = Role.RadioButton) { vm.setSpeedPercent(pct) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "${pct / 100.0}×",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = if (selected) surface.content else YtmTokens.Text,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Keep the pitch",
+                checked = ui.keepPitch,
+                accent = accent,
+                onCheckedChange = vm::setKeepPitch,
+            )
+            SettingsStepperRow(
+                title = "Transpose",
+                valueLabel = "${ui.transposeSemitones} st",
+                onMinus = { vm.setTransposeSemitones(ui.transposeSemitones - 1) },
+                onPlus = { vm.setTransposeSemitones(ui.transposeSemitones + 1) },
+            )
+            SongInfoPickerRow(
+                title = "Reverb",
+                currentLabel = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS.firstOrNull { it.first == ui.reverbPreset }?.second ?: "Off",
+                options = com.ytmrs.android.media.SoundPresets.REVERB_PRESETS,
+                selectedCode = ui.reverbPreset,
+                accent = accent,
+                onSelect = { code -> vm.setReverbPreset(code ?: "off") },
+            )
+        }
+
+        if (ui.rememberedSongSounds.isNotEmpty()) {
+            SettingsCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Remembered songs (${ui.rememberedSongSounds.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = YtmTokens.TextDim,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { confirmForgetAll = true }) {
+                        Text("Forget all", color = Color(0xFFFF6B6B))
+                    }
+                }
+                ui.rememberedSongSounds.forEach { (id, ov) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 2.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ov.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = YtmTokens.Text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (ov.artists.isNotBlank()) {
                                 Text(
-                                    text = src.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = YtmTokens.Text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = src.host,
+                                    text = ov.artists,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = YtmTokens.TextDim,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (idx > 0) {
-                                IconButton(onClick = { vm.moveAudioSource(idx, -1) }) {
-                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", tint = YtmTokens.TextDim)
-                                }
-                            }
-                            if (idx < ui.audioSources.lastIndex) {
-                                IconButton(onClick = { vm.moveAudioSource(idx, 1) }) {
-                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", tint = YtmTokens.TextDim)
-                                }
-                            }
-                            IconButton(onClick = { vm.removeAudioSource(idx) }) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "Remove source", tint = YtmTokens.TextDim)
-                            }
-                            Switch(
-                                checked = src.enabled,
-                                onCheckedChange = { vm.toggleAudioSourceEnabled(idx) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = accent, checkedTrackColor = accent.copy(alpha = 0.4f)),
-                            )
                         }
-                        if (src.allowDownloads && ui.downloadFromSources) {
-                            Text(
-                                text = "Allows offline downloads",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = YtmTokens.TextFaint,
-                            )
+                        TextButton(onClick = { vm.forgetSongSound(id) }) {
+                            Text("Forget", color = YtmTokens.TextDim)
                         }
                     }
                 }
-                var newSourceUrl by remember { mutableStateOf("") }
-                var sourceError by remember { mutableStateOf<String?>(null) }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newSourceUrl,
-                        onValueChange = {
-                            newSourceUrl = it
-                            sourceError = null
-                        },
-                        placeholder = { Text("https://source.example") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        enabled = !ui.addingAudioSource && newSourceUrl.isNotBlank(),
-                        onClick = {
-                            vm.addAudioSource(newSourceUrl) { res ->
-                                res.fold(
-                                    onSuccess = {
-                                        newSourceUrl = ""
-                                        sourceError = null
-                                    },
-                                    onFailure = { err ->
-                                        sourceError = err.localizedMessage ?: "Couldn't add source"
-                                    },
-                                )
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
-                    ) {
-                        Text(if (ui.addingAudioSource) "Adding…" else "Add")
-                    }
-                }
-                sourceError?.let { err ->
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(err, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF6B6B))
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Download from sources",
-                    checked = ui.downloadFromSources,
+            }
+        }
+    }
+    if (confirmForgetAll) {
+        DestructiveConfirmDialog(
+            title = "Forget remembered songs?",
+            message = "This clears the saved speed, pitch, equalizer, and reverb settings for ${ui.rememberedSongSounds.size} songs.",
+            confirmLabel = "Forget all",
+            onConfirm = {
+                confirmForgetAll = false
+                vm.forgetAllSongSounds()
+            },
+            onDismiss = { confirmForgetAll = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsAppearancePage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+    isCarBox: Boolean,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "Theme & motion", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            SongInfoPickerRow(
+                title = "Accent color",
+                currentLabel = com.ytmrs.android.ui.theme.ACCENT_LABELS[ui.accentOverride] ?: "Cover art",
+                options = listOf("cover" to "Cover art") + com.ytmrs.android.ui.theme.ACCENT_CHOICES.map { it.first to (com.ytmrs.android.ui.theme.ACCENT_LABELS[it.first] ?: it.first) },
+                selectedCode = ui.accentOverride,
+                accent = accent,
+                onSelect = { code -> vm.setAccentOverride(code ?: "cover") },
+            )
+            SongInfoPickerRow(
+                title = "App font",
+                currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.appFont }?.second ?: "Inter",
+                options = LyricsFontChoices.map { it.first to it.second },
+                selectedCode = ui.appFont,
+                accent = accent,
+                onSelect = { code -> vm.setAppFont(code ?: "inter") },
+            )
+            SongInfoPickerRow(
+                title = "Now playing cover",
+                currentLabel = com.ytmrs.android.ui.theme.NowPlayingCoverChoices.firstOrNull { it.first == ui.nowPlayingCover }?.second ?: "Spinning record",
+                options = com.ytmrs.android.ui.theme.NowPlayingCoverChoices,
+                selectedCode = ui.nowPlayingCover,
+                accent = accent,
+                onSelect = { code -> vm.setNowPlayingCover(code ?: "record") },
+            )
+            if (ui.nowPlayingCover == "record") {
+                SongInfoPickerRow(
+                    title = "Spinning speed",
+                    currentLabel = SpinningSpeedChoices.firstOrNull { it.first == ui.spinningSpeedSecs }?.second ?: "60s per turn",
+                    options = SpinningSpeedChoices.map { it.first.toString() to it.second },
+                    selectedCode = ui.spinningSpeedSecs.toString(),
                     accent = accent,
-                    onCheckedChange = vm::setDownloadFromSources,
+                    onSelect = { code -> vm.setSpinningSpeedSecs(code?.toIntOrNull() ?: 60) },
                 )
+            }
+            SettingsToggleRow(
+                title = "Ambient light",
+                checked = ui.ambientLight,
+                accent = accent,
+                onCheckedChange = vm::setAmbientLight,
+            )
+            SettingsToggleRow(
+                title = "Animated covers",
+                subtitle = "Apple Music clips; sends song title and artist there",
+                checked = ui.animatedCovers,
+                accent = accent,
+                onCheckedChange = vm::setAnimatedCovers,
+            )
+            SettingsToggleRow(
+                title = "Reduce background motion",
+                checked = ui.reduceMotion,
+                accent = accent,
+                onCheckedChange = vm::setReduceMotion,
+            )
+            if (isCarBox) {
+                SettingsToggleRow(
+                    title = "Car high-contrast glass",
+                    checked = ui.highContrastCarMode,
+                    accent = accent,
+                    onCheckedChange = vm::setHighContrastCarMode,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsLyricsPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+    onOpenPage: (SettingsPage) -> Unit,
+) {
+    val enabledSources = LYRICS_PROVIDERS.count { it.first !in ui.lyricsDisabledProviders }
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            SettingsNavRow(
+                title = "Lyrics timing",
+                subtitle = "Timing offset and trims for synced lyrics",
+                accent = accent,
+                value = offsetLabel(ui.lyricsOffsetMs),
+                icon = Icons.Rounded.History,
+                onClick = { onOpenPage(SettingsPage.LYRICS_TIMING) },
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YtmTokens.GlassBorder),
+            )
+            SettingsNavRow(
+                title = "Lyrics sources",
+                subtitle = "Tried in order; $enabledSources of ${LYRICS_PROVIDERS.size} enabled",
+                accent = accent,
+                icon = Icons.Rounded.Lyrics,
+                onClick = { onOpenPage(SettingsPage.LYRICS_SOURCES) },
+            )
+        }
+
+        SettingsCard {
+            Text(text = "Display", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            SongInfoPickerRow(
+                title = "Lyrics font",
+                currentLabel = LyricsFontChoices.firstOrNull { it.first == ui.lyricsFont }?.second ?: "Inter",
+                options = LyricsFontChoices.map { it.first to it.second },
+                selectedCode = ui.lyricsFont,
+                accent = accent,
+                onSelect = { code -> vm.setLyricsFont(code ?: "inter") },
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Romanization",
+                checked = ui.lyricsRomanization,
+                accent = accent,
+                onCheckedChange = vm::setLyricsRomanization,
+            )
+            SettingsToggleRow(
+                title = "Romanized lines only",
+                checked = ui.lyricsRomanizedOnly,
+                accent = accent,
+                onCheckedChange = vm::setLyricsRomanizedOnly,
+            )
+            SettingsToggleRow(
+                title = "Translation",
+                checked = ui.lyricsTranslation,
+                accent = accent,
+                onCheckedChange = vm::setLyricsTranslation,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SongInfoPickerRow(
+                title = "Translate into",
+                currentLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.lyricsTargetLanguage }?.label ?: ui.lyricsTargetLanguage,
+                options = ui.contentLanguageOptions.map { it.code to it.label },
+                selectedCode = ui.lyricsTargetLanguage,
+                accent = accent,
+                onSelect = { code -> if (code != null) vm.setLyricsTargetLanguage(code) },
+            )
+            if (ui.contentLanguageOptions.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Skip translation for", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
                 Text(
-                    text = "DASH streams are played only and skipped when saving offline.",
+                    "Languages you understand won't be translated.",
                     style = MaterialTheme.typography.bodySmall,
                     color = YtmTokens.TextFaint,
                 )
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Video", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                SettingsToggleRow(
-                    title = "Play songs, not music videos",
-                    checked = ui.songsNotVideos,
-                    accent = accent,
-                    onCheckedChange = vm::setSongsNotVideos,
-                )
-                SettingsToggleRow(
-                    title = "Show music videos",
-                    checked = ui.showMusicVideos,
-                    accent = accent,
-                    onCheckedChange = vm::setShowMusicVideos,
-                )
-                SettingsToggleRow(
-                    title = "Hide videos in search",
-                    checked = ui.hideVideosInSearch,
-                    accent = accent,
-                    onCheckedChange = vm::setHideVideosInSearch,
-                )
-                SettingsToggleRow(
-                    title = "Skip non-music parts",
-                    checked = ui.skipNonMusic,
-                    accent = accent,
-                    onCheckedChange = vm::setSkipNonMusic,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("Video quality", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
                 Spacer(modifier = Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val presets = listOf(
-                        0 to "Auto (1080p)",
-                        2160 to "2160p (4K)",
-                        1440 to "1440p",
-                        1080 to "1080p",
-                        720 to "720p",
-                        480 to "480p",
-                        360 to "360p",
-                    )
-                    items(presets) { (h, label) ->
-                        val selected = playback.preferredVideoQuality == h
+                val langOptions = remember(ui.contentLanguageOptions) {
+                    ui.contentLanguageOptions.distinctBy {
+                        com.ytmrs.android.auth.SessionStore.normalizeLangBase(it.code) ?: it.code
+                    }
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.selectableGroup(),
+                ) {
+                    items(langOptions, key = { it.code }) { opt ->
+                        val base = com.ytmrs.android.auth.SessionStore.normalizeLangBase(opt.code)
+                        val selected = base != null && base in ui.lyricsSkipLanguages
+                        val surface = accentSurface(accent)
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, if (selected) accent else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
-                                .clickable { vm.setVideoQuality(h) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .background(if (selected) surface.container else Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, if (selected) surface.container else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
+                                .selectable(selected = selected, role = Role.Checkbox) { vm.toggleLyricsSkipLanguage(opt.code) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    color = if (selected) Color.Black else YtmTokens.Text,
+                                text = opt.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = if (selected) surface.content else YtmTokens.Text,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 ),
                             )
@@ -2867,361 +3284,932 @@ private fun SettingsScreenBody(
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "NetEase lyrics",
+                checked = ui.neteaseLyrics,
+                accent = accent,
+                onCheckedChange = vm::setNetEaseLyrics,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsStepperRow(
+                title = "Text size",
+                valueLabel = "${ui.lyricsTextSizePercent}%",
+                onMinus = { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent - 10) },
+                onPlus = { vm.setLyricsTextSizePercent(ui.lyricsTextSizePercent + 10) },
+            )
+            SongInfoPickerRow(
+                title = "Line weight",
+                currentLabel = when (ui.lyricsLineWeight) {
+                    "light" -> "Light"; "regular" -> "Regular"; "medium" -> "Medium"
+                    "semibold" -> "Semibold"; "bold" -> "Bold"; "extra-bold" -> "Extra bold"
+                    else -> "App default"
+                },
+                options = listOf(
+                    "theme" to "App default", "light" to "Light", "regular" to "Regular",
+                    "medium" to "Medium", "semibold" to "Semibold", "bold" to "Bold", "extra-bold" to "Extra bold",
+                ),
+                selectedCode = ui.lyricsLineWeight,
+                accent = accent,
+                onSelect = { code -> vm.setLyricsLineWeight(code ?: "theme") },
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsStepperRow(
+                title = "Translation size",
+                valueLabel = "${ui.lyricsTranslationSizePercent}%",
+                onMinus = { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent - 10) },
+                onPlus = { vm.setLyricsTranslationSizePercent(ui.lyricsTranslationSizePercent + 10) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsLyricsTimingPage(
+    vm: MainViewModel,
+    ui: UiState,
+    bottomPadding: Dp,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(
+                "Positive shows lyrics later.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsStepperRow(
+                title = "Timing offset",
+                valueLabel = offsetLabel(ui.lyricsOffsetMs),
+                onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs - 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) },
+                onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs + 100, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs) },
+            )
+            SettingsStepperRow(
+                title = "Word-synced trim",
+                valueLabel = offsetLabel(ui.lyricsWordTrimMs),
+                onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs - 100, ui.lyricsLineTrimMs) },
+                onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs + 100, ui.lyricsLineTrimMs) },
+            )
+            SettingsStepperRow(
+                title = "Line-synced trim",
+                valueLabel = offsetLabel(ui.lyricsLineTrimMs),
+                onMinus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs - 100) },
+                onPlus = { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs + 100) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsLyricsSourcesPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(
+                "Tried in this order; off skips a source.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextDim,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            for ((key, label) in LYRICS_PROVIDERS) {
+                SettingsToggleRow(
+                    title = label,
+                    checked = key !in ui.lyricsDisabledProviders,
+                    accent = accent,
+                    onCheckedChange = { on -> vm.setLyricsProviderEnabled(key, on) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsLanguagePage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = stringResource(R.string.song_info_title), style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(8.dp))
+            val languageLabel = ui.contentLanguageOptions.firstOrNull { it.code == ui.contentLanguage }?.label
+                ?: ui.contentLanguage
+            val countryLabel = ui.contentCountryOptions.firstOrNull { it.code == ui.contentCountry }?.label
+                ?: ui.contentCountry
+            val autoText = stringResource(R.string.song_info_auto)
+            val autoLanguageLabel = if (ui.contentLocaleAuto) "$autoText — $languageLabel" else autoText
+            val autoCountryLabel = if (ui.contentLocaleAuto) "$autoText — $countryLabel" else autoText
+            SongInfoPickerRow(
+                title = stringResource(R.string.song_info_language_title),
+                currentLabel = languageLabel,
+                options = listOf(null to autoLanguageLabel) +
+                    ui.contentLanguageOptions.map { it.code to it.label },
+                selectedCode = if (ui.contentLocaleAuto) null else ui.contentLanguage,
+                accent = accent,
+                onSelect = { code ->
+                    if (code == null) vm.useAutoContentLocale() else vm.setContentLanguage(code)
+                },
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            SongInfoPickerRow(
+                title = stringResource(R.string.song_info_country_title),
+                currentLabel = countryLabel,
+                options = listOf(null to autoCountryLabel) +
+                    ui.contentCountryOptions.map { it.code to it.label },
+                selectedCode = if (ui.contentLocaleAuto) null else ui.contentCountry,
+                accent = accent,
+                onSelect = { code ->
+                    if (code == null) vm.useAutoContentLocale() else vm.setContentCountry(code)
+                },
+            )
         }
 
-        item {
-            SettingsCard {
-                Text(
-                    text = stringResource(R.string.voice_search_language_title),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                            R.string.voice_search_language_subtitle_auto
-                        } else {
-                            R.string.voice_search_language_subtitle_legacy
-                        },
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                val autoLabel = stringResource(R.string.voice_search_language_auto)
-                val options = remember(autoLabel) {
-                    listOf(VoiceLanguageOption(null, autoLabel)) + VOICE_LANGUAGE_PRESETS
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(options) { option ->
-                        val selected = ui.voiceSearchLanguage == option.tag
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, if (selected) accent else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
-                                .clickable { vm.setVoiceSearchLanguage(option.tag) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    color = if (selected) Color.Black else YtmTokens.Text,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                            )
-                        }
+        SettingsCard {
+            Text(
+                text = stringResource(R.string.voice_search_language_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        R.string.voice_search_language_subtitle_auto
+                    } else {
+                        R.string.voice_search_language_subtitle_legacy
+                    },
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            val autoLabel = stringResource(R.string.voice_search_language_auto)
+            val options = remember(autoLabel) {
+                listOf(VoiceLanguageOption(null, autoLabel)) + VOICE_LANGUAGE_PRESETS
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.selectableGroup(),
+            ) {
+                items(options) { option ->
+                    val selected = ui.voiceSearchLanguage == option.tag
+                    val surface = accentSurface(accent)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) surface.container else Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, if (selected) surface.container else YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
+                            .selectable(selected = selected, role = Role.RadioButton) { vm.setVoiceSearchLanguage(option.tag) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = if (selected) surface.content else YtmTokens.Text,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                        )
                     }
                 }
             }
         }
+    }
+}
 
-        item {
-            SettingsCard {
-                Text(text = "Connections", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                var lbToken by remember(ui.listenBrainzToken) { mutableStateOf(ui.listenBrainzToken) }
-                Text(
-                    text = "ListenBrainz: send what you play to your profile. Paste your user token from listenbrainz.org.",
-                    style = MaterialTheme.typography.bodyMedium,
+@Composable
+private fun SettingsConnectionsPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+    onOpenPage: (SettingsPage) -> Unit,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "ListenBrainz", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            var lbToken by remember(ui.listenBrainzToken) { mutableStateOf(ui.listenBrainzToken) }
+            Text(
+                text = "Send what you play to your profile. Paste your user token from listenbrainz.org.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = lbToken,
+                    onValueChange = { lbToken = it },
+                    label = { Text("User token") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        vm.setListenBrainzToken(lbToken.trim())
+                        vm.showToast(if (lbToken.isBlank()) "ListenBrainz disconnected" else "ListenBrainz connected")
+                    },
+                    colors = accentButtonColors(accent),
+                ) {
+                    Text(if (lbToken.isBlank()) "Disconnect" else "Connect")
+                }
+            }
+        }
+
+        SettingsCard {
+            Text(text = "Proxy", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            SongInfoPickerRow(
+                title = "Proxy",
+                subtitle = "Applies on restart",
+                currentLabel = when (ui.proxyMode) {
+                    "system" -> "System"
+                    "custom" -> "Custom"
+                    else -> "Off"
+                },
+                options = listOf("off" to "Off", "system" to "System", "custom" to "Custom"),
+                selectedCode = ui.proxyMode,
+                accent = accent,
+                onSelect = { code -> vm.setProxy(code ?: "off", ui.proxyUrl) },
+            )
+            if (ui.proxyMode == "custom") {
                 Spacer(modifier = Modifier.height(8.dp))
+                var proxyText by remember(ui.proxyUrl) { mutableStateOf(ui.proxyUrl) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = lbToken,
-                        onValueChange = { lbToken = it },
-                        label = { Text("User token") },
+                        value = proxyText,
+                        onValueChange = { proxyText = it },
+                        label = { Text("Proxy address (http://host:port)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = {
-                            vm.setListenBrainzToken(lbToken.trim())
-                            vm.showToast(if (lbToken.isBlank()) "ListenBrainz disconnected" else "ListenBrainz connected")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                        onClick = { vm.setProxy("custom", proxyText.trim()) },
+                        colors = accentButtonColors(accent),
                     ) {
-                        Text(if (lbToken.isBlank()) "Disconnect" else "Connect")
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                SongInfoPickerRow(
-                    title = "Proxy",
-                    subtitle = "Applies on restart",
-                    currentLabel = when (ui.proxyMode) {
-                        "system" -> "System"
-                        "custom" -> "Custom"
-                        else -> "Off"
-                    },
-                    options = listOf("off" to "Off", "system" to "System", "custom" to "Custom"),
-                    selectedCode = ui.proxyMode,
-                    accent = accent,
-                    onSelect = { code -> vm.setProxy(code ?: "off", ui.proxyUrl) },
-                )
-                if (ui.proxyMode == "custom") {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    var proxyText by remember(ui.proxyUrl) { mutableStateOf(ui.proxyUrl) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = proxyText,
-                            onValueChange = { proxyText = it },
-                            label = { Text("Proxy address (http://host:port)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = { vm.setProxy("custom", proxyText.trim()) },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
-                        ) {
-                            Text("Save")
-                        }
+                        Text("Save")
                     }
                 }
             }
         }
 
-        item {
-            SettingsCard {
-                Text(text = "General", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                SongInfoPickerRow(
-                    title = "Open on",
-                    currentLabel = when (ui.startPage) {
-                        "library" -> "Library"
-                        "search" -> "Search"
-                        "explore" -> "Explore"
-                        else -> "Home"
-                    },
-                    options = listOf("home" to "Home", "library" to "Library", "search" to "Search", "explore" to "Explore"),
-                    selectedCode = ui.startPage,
-                    accent = accent,
-                    onSelect = { code -> vm.setStartPage(code ?: "home") },
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Copy as YouTube links",
-                    checked = ui.youtubeLinks,
-                    accent = accent,
-                    onCheckedChange = vm::setYoutubeLinks,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("Hidden on Home", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
-                if (ui.hiddenHomeSections.isEmpty()) {
-                    Text(
-                        "Nothing is hidden. To hide a section on Home, use its hide button.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = YtmTokens.TextFaint,
-                    )
+        SettingsCard {
+            SettingsNavRow(
+                title = "Audio sources",
+                subtitle = if (ui.audioSources.isEmpty()) {
+                    "Optional add-on servers checked before YouTube Music"
                 } else {
-                    for (title in ui.hiddenHomeSections.sorted()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        ) {
-                            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { vm.showHomeSection(title) }) {
-                                Text("Show", color = accent)
-                            }
-                        }
-                    }
-                }
-            }
+                    "${ui.audioSources.size} added; checked before YouTube Music"
+                },
+                accent = accent,
+                icon = Icons.Rounded.GraphicEq,
+                onClick = { onOpenPage(SettingsPage.AUDIO_SOURCES) },
+            )
         }
+    }
+}
 
-        item {
-            SettingsCard {
-                Text(text = "Advanced", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-                val settingsContext = LocalContext.current
-                var cacheSizeLabel by remember { mutableStateOf("Measuring…") }
-                var clearing by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    cacheSizeLabel = withContext(Dispatchers.IO) {
-                        val total = listOfNotNull(
-                            settingsContext.cacheDir,
-                            java.io.File(settingsContext.filesDir, "lyrics_cache"),
-                            java.io.File(settingsContext.filesDir, "translations"),
-                        ).sumOf { dir ->
-                            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                        }
-                        formatCacheSize(total)
-                    }
-                }
-                Text("Cache", style = MaterialTheme.typography.bodyLarge)
+@Composable
+private fun SettingsAudioSourcesPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(
+                text = "Optional add-on servers checked before YouTube Music. The app comes with none.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            if (ui.audioSources.isEmpty()) {
                 Text(
-                    "Lyrics, translations and image caches. Downloaded songs are kept.",
+                    text = "No audio sources added yet.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = YtmTokens.TextDim,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(cacheSizeLabel, style = MaterialTheme.typography.labelLarge, color = YtmTokens.TextFaint, modifier = Modifier.weight(1f))
-                    Button(
-                        enabled = !clearing,
-                        onClick = {
-                            clearing = true
-                            val scope = settingsContext
-                            // Fire and forget on IO; the label refreshes after.
-                            Thread {
-                                listOfNotNull(
-                                    java.io.File(scope.filesDir, "lyrics_cache"),
-                                    java.io.File(scope.filesDir, "translations"),
-                                ).forEach { dir ->
-                                    dir.listFiles()?.forEach { it.delete() }
-                                }
-                                runCatching {
-                                    val loader = coil.Coil.imageLoader(scope)
-                                    loader.memoryCache?.clear()
-                                    loader.diskCache?.clear()
-                                }
-                                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    clearing = false
-                                    cacheSizeLabel = "Cleared"
-                                }
-                            }.start()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
-                    ) {
-                        Text(if (clearing) "Clearing…" else "Clear cache")
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Download on mobile data",
-                    checked = ui.downloadsOnMobileData,
-                    accent = accent,
-                    onCheckedChange = vm::setDownloadsOnMobileData,
-                )
             }
-        }
-
-        item {
-            SettingsCard {
-                val historyContext = LocalContext.current
-                Text(text = "Listening history", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Kept locally on this device only (SQLite), never uploaded.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = YtmTokens.TextFaint,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                SettingsToggleRow(
-                    title = "Keep listening history",
-                    checked = ui.keepListeningHistory,
-                    accent = accent,
-                    onCheckedChange = vm::setKeepListeningHistory,
-                )
-                val summary = ui.historySummary
-                Text(
-                    text = "${summary.countedPlays} plays · ${ListeningHistoryStore.formatListeningDuration(summary.totalHeardMs)} · ${summary.uniqueSongs} songs",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = YtmTokens.TextDim,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        vm.exportListeningHistory { res ->
-                            res.fold(
-                                onSuccess = { (count, jsonl) ->
-                                    if (count == 0) {
-                                        vm.showToast("No listening history to export")
-                                    } else {
-                                        shareTextExport(
-                                            context = historyContext,
-                                            fileName = "ytm-history.jsonl",
-                                            mime = "application/x-ndjson",
-                                            chooserTitle = "Export listening history",
-                                            contents = jsonl,
-                                        )
-                                    }
-                                },
-                                onFailure = { err -> vm.showToast(err.localizedMessage ?: "Export failed") },
+            ui.audioSources.forEachIndexed { idx, src ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = src.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = YtmTokens.Text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = src.host,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = YtmTokens.TextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }) {
-                        Text("Export JSONL")
+                        if (idx > 0) {
+                            IconButton(onClick = { vm.moveAudioSource(idx, -1) }) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", tint = YtmTokens.TextDim)
+                            }
+                        }
+                        if (idx < ui.audioSources.lastIndex) {
+                            IconButton(onClick = { vm.moveAudioSource(idx, 1) }) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", tint = YtmTokens.TextDim)
+                            }
+                        }
+                        IconButton(onClick = { vm.removeAudioSource(idx) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Remove source", tint = YtmTokens.TextDim)
+                        }
+                        Switch(
+                            checked = src.enabled,
+                            onCheckedChange = { vm.toggleAudioSourceEnabled(idx) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = accentContentColor(accent),
+                                checkedTrackColor = accentSurface(accent).container,
+                            ),
+                        )
                     }
-                    OutlinedButton(onClick = vm::clearListeningHistory) {
-                        Text("Clear history", color = Color(0xFFFF6B6B))
+                    if (src.allowDownloads && ui.downloadFromSources) {
+                        Text(
+                            text = "Allows offline downloads",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = YtmTokens.TextFaint,
+                        )
                     }
                 }
             }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "Updates", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = updateStatusText(ui.updateState, ui.appVersion),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = YtmTokens.TextDim,
-                )
-                val downloading = ui.updateState as? UpdateState.Downloading
-                if (downloading != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { downloading.percent / 100f },
-                        color = accent,
-                        trackColor = Color.White.copy(alpha = 0.18f),
-                        modifier = Modifier.fillMaxWidth().height(6.dp),
-                    )
-                }
-                val notes = ui.updateNotes
-                val notesVersion = updateNotesVersion(ui.updateState, ui.appVersion)
-                if (!notes.isNullOrBlank() && notesVersion != ui.appVersion) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(text = "What's new in $notesVersion", style = MaterialTheme.typography.bodyMedium)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = notes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = YtmTokens.TextFaint,
-                        maxLines = 12,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                when (ui.updateState) {
-                    is UpdateState.Ready, is UpdateState.NeedsPermission -> Button(
-                        onClick = vm::installUpdate,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
-                    ) {
-                        Text("Install update")
-                    }
-                    is UpdateState.Checking, is UpdateState.Downloading, is UpdateState.Installing -> {}
-                    else -> OutlinedButton(onClick = vm::checkForUpdate) {
-                        Text("Check for updates")
-                    }
-                }
-                SettingsToggleRow(
-                    title = "Check for updates automatically",
-                    subtitle = "Checks GitHub shortly after launch and every six hours",
-                    checked = ui.autoUpdate,
-                    accent = accent,
-                    onCheckedChange = vm::setAutoUpdate,
-                )
-            }
-        }
-
-        item {
-            SettingsCard {
-                Text(text = "About", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(6.dp))
-                val info = ui.coreInfo
-                Text(
-                    text = if (info != null) {
-                        "ytm-rs Android â€¢ core v${info.coreVersion} (${info.targetArch})\nTokio: ${info.tokioReady} â€¢ Rustls: ${info.rustlsReady}"
-                    } else {
-                        "ytm-rs Android"
+            var newSourceUrl by remember { mutableStateOf("") }
+            var sourceError by remember { mutableStateOf<String?>(null) }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = newSourceUrl,
+                    onValueChange = {
+                        newSourceUrl = it
+                        sourceError = null
                     },
-                    style = MaterialTheme.typography.bodyMedium,
+                    placeholder = { Text("https://source.example") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
                 )
+                Button(
+                    enabled = !ui.addingAudioSource && newSourceUrl.isNotBlank(),
+                    onClick = {
+                        vm.addAudioSource(newSourceUrl) { res ->
+                            res.fold(
+                                onSuccess = {
+                                    newSourceUrl = ""
+                                    sourceError = null
+                                },
+                                onFailure = { err ->
+                                    sourceError = err.localizedMessage ?: "Couldn't add source"
+                                },
+                            )
+                        }
+                    },
+                    colors = accentButtonColors(accent),
+                ) {
+                    Text(if (ui.addingAudioSource) "Adding…" else "Add")
+                }
+            }
+            sourceError?.let { err ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(err, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF6B6B))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Download from sources",
+                checked = ui.downloadFromSources,
+                accent = accent,
+                onCheckedChange = vm::setDownloadFromSources,
+            )
+            Text(
+                text = "DASH streams are played only and skipped when saving offline.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsAdvancedPage(
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+    onOpenPage: (SettingsPage) -> Unit,
+) {
+    val playsLabel = if (ui.historySummary.countedPlays == 1) "1 play" else "${ui.historySummary.countedPlays} plays"
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            SettingsNavRow(
+                title = "General",
+                subtitle = "Open on, copy links, and hidden Home sections",
+                accent = accent,
+                icon = Icons.Rounded.Tune,
+                onClick = { onOpenPage(SettingsPage.ADVANCED_GENERAL) },
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YtmTokens.GlassBorder),
+            )
+            SettingsNavRow(
+                title = "Storage & downloads",
+                subtitle = "Cache and downloading on mobile data",
+                accent = accent,
+                icon = Icons.Rounded.Storage,
+                onClick = { onOpenPage(SettingsPage.ADVANCED_STORAGE) },
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YtmTokens.GlassBorder),
+            )
+            SettingsNavRow(
+                title = "Listening history",
+                subtitle = "Local plays, export, and clearing",
+                accent = accent,
+                value = playsLabel,
+                icon = Icons.Rounded.History,
+                onClick = { onOpenPage(SettingsPage.ADVANCED_HISTORY) },
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YtmTokens.GlassBorder),
+            )
+            SettingsNavRow(
+                title = "Updates",
+                subtitle = "App version, update checks, and install",
+                accent = accent,
+                value = ui.appVersion.takeIf { it.isNotBlank() },
+                icon = Icons.Rounded.Refresh,
+                onClick = { onOpenPage(SettingsPage.ADVANCED_UPDATES) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsAdvancedGeneralPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            SongInfoPickerRow(
+                title = "Open on",
+                currentLabel = when (ui.startPage) {
+                    "library" -> "Library"
+                    "search" -> "Search"
+                    "explore" -> "Explore"
+                    else -> "Home"
+                },
+                options = listOf("home" to "Home", "library" to "Library", "search" to "Search", "explore" to "Explore"),
+                selectedCode = ui.startPage,
+                accent = accent,
+                onSelect = { code -> vm.setStartPage(code ?: "home") },
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Copy as YouTube links",
+                checked = ui.youtubeLinks,
+                accent = accent,
+                onCheckedChange = vm::setYoutubeLinks,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Hidden on Home", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
+            if (ui.hiddenHomeSections.isEmpty()) {
+                Text(
+                    "Nothing is hidden. To hide a section on Home, use its hide button.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = YtmTokens.TextFaint,
+                )
+            } else {
+                for (title in ui.hiddenHomeSections.sorted()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(onClick = { vm.showHomeSection(title) }) {
+                            Text("Show", color = accent)
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SettingsAdvancedStoragePage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    val settingsContext = LocalContext.current
+    var cacheSizeLabel by remember { mutableStateOf("Measuring…") }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        cacheSizeLabel = withContext(Dispatchers.IO) {
+            val total = listOfNotNull(
+                settingsContext.cacheDir,
+                java.io.File(settingsContext.filesDir, "lyrics_cache"),
+                java.io.File(settingsContext.filesDir, "translations"),
+            ).sumOf { dir ->
+                dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }
+            formatCacheSize(total)
+        }
+    }
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "Cache", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "Lyrics, translations, and image caches. Downloaded songs are kept.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = YtmTokens.TextDim,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = cacheSizeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = YtmTokens.TextFaint,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    enabled = !clearing,
+                    onClick = {
+                        clearing = true
+                        val scope = settingsContext
+                        // Fire and forget on IO; the label refreshes after.
+                        Thread {
+                            listOfNotNull(
+                                java.io.File(scope.filesDir, "lyrics_cache"),
+                                java.io.File(scope.filesDir, "translations"),
+                            ).forEach { dir ->
+                                dir.listFiles()?.forEach { it.delete() }
+                            }
+                            runCatching {
+                                val loader = coil.Coil.imageLoader(scope)
+                                loader.memoryCache?.clear()
+                                loader.diskCache?.clear()
+                            }
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                clearing = false
+                                cacheSizeLabel = "Cleared"
+                            }
+                        }.start()
+                    },
+                    colors = accentButtonColors(accent),
+                ) {
+                    Text(if (clearing) "Clearing…" else "Clear cache")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Download on mobile data",
+                checked = ui.downloadsOnMobileData,
+                accent = accent,
+                onCheckedChange = vm::setDownloadsOnMobileData,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsAdvancedHistoryPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    val historyContext = LocalContext.current
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(
+                text = "Kept locally on this device only (SQLite), never uploaded.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Keep listening history",
+                checked = ui.keepListeningHistory,
+                accent = accent,
+                onCheckedChange = vm::setKeepListeningHistory,
+            )
+            val summary = ui.historySummary
+            val playsLabel = if (summary.countedPlays == 1) "1 play" else "${summary.countedPlays} plays"
+            val songsLabel = if (summary.uniqueSongs == 1) "1 song" else "${summary.uniqueSongs} songs"
+            Text(
+                text = "$playsLabel · ${ListeningHistoryStore.formatListeningDuration(summary.totalHeardMs)} · $songsLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextDim,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(onClick = {
+                vm.exportListeningHistory { res ->
+                    res.fold(
+                        onSuccess = { (count, jsonl) ->
+                            if (count == 0) {
+                                vm.showToast("No listening history to export")
+                            } else {
+                                shareTextExport(
+                                    context = historyContext,
+                                    fileName = "ytm-history.jsonl",
+                                    mime = "application/x-ndjson",
+                                    chooserTitle = "Export listening history",
+                                    contents = jsonl,
+                                )
+                            }
+                        },
+                        onFailure = { err -> vm.showToast(err.localizedMessage ?: "Export failed") },
+                    )
+                }
+            }) {
+                Text("Export JSONL", color = YtmTokens.Text)
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YtmTokens.GlassBorder),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Danger zone", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+            Spacer(modifier = Modifier.height(4.dp))
+            OutlinedButton(onClick = { confirmClearHistory = true }) {
+                Text("Clear history", color = Color(0xFFFF6B6B))
+            }
+        }
+    }
+    if (confirmClearHistory) {
+        DestructiveConfirmDialog(
+            title = "Clear listening history?",
+            message = "This deletes all locally stored listening history on this device. This can't be undone.",
+            confirmLabel = "Clear history",
+            onConfirm = {
+                confirmClearHistory = false
+                vm.clearListeningHistory()
+            },
+            onDismiss = { confirmClearHistory = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsAdvancedUpdatesPage(
+    vm: MainViewModel,
+    ui: UiState,
+    accent: Color,
+    bottomPadding: Dp,
+) {
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            Text(text = "App updates", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = updateStatusText(ui.updateState, ui.appVersion),
+                style = MaterialTheme.typography.bodyMedium,
+                color = YtmTokens.TextDim,
+            )
+            val downloading = ui.updateState as? UpdateState.Downloading
+            if (downloading != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { downloading.percent / 100f },
+                    color = accent,
+                    trackColor = Color.White.copy(alpha = 0.18f),
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                )
+            }
+            val notes = ui.updateNotes
+            val notesVersion = updateNotesVersion(ui.updateState, ui.appVersion)
+            if (!notes.isNullOrBlank() && notesVersion != ui.appVersion) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = "What's new in $notesVersion", style = MaterialTheme.typography.bodyMedium)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YtmTokens.TextFaint,
+                    maxLines = 12,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            when (ui.updateState) {
+                is UpdateState.Ready, is UpdateState.NeedsPermission -> Button(
+                    onClick = vm::installUpdate,
+                    colors = accentButtonColors(accent),
+                ) {
+                    Text("Install update")
+                }
+                is UpdateState.Checking, is UpdateState.Downloading, is UpdateState.Installing -> {}
+                else -> OutlinedButton(onClick = vm::checkForUpdate) {
+                    Text("Check for updates", color = YtmTokens.Text)
+                }
+            }
+            SettingsToggleRow(
+                title = "Check for updates automatically",
+                subtitle = "Checks GitHub shortly after launch and every six hours",
+                checked = ui.autoUpdate,
+                accent = accent,
+                onCheckedChange = vm::setAutoUpdate,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsAboutPage(
+    ui: UiState,
+    bottomPadding: Dp,
+) {
+    val context = LocalContext.current
+    val debuggable = remember {
+        (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    SettingsPageScroll(bottomPadding) {
+        SettingsCard {
+            val info = ui.coreInfo
+            Text(text = "ytm-rs for Android", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "App version ${ui.appVersion.ifBlank { "unknown" }}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (info != null) {
+                Text(
+                    text = "Core v${info.coreVersion} (${info.targetArch})",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Unofficial client for YouTube Music. Not affiliated with YouTube or Google.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextDim,
+            )
+            if (debuggable) {
+                Spacer(modifier = Modifier.height(10.dp))
+                TextButton(
+                    onClick = { showDiagnostics = !showDiagnostics },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                ) {
+                    Text(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics", color = YtmTokens.TextDim)
+                }
+                if (showDiagnostics && info != null) {
+                    Text(
+                        text = "Tokio: ${info.tokioReady} • Rustls: ${info.rustlsReady}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YtmTokens.TextFaint,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun settingsSearchEntries(
+    ui: UiState,
+    playback: PlaybackState,
+    isCarBox: Boolean,
+): List<SettingsSearchEntry> = buildList {
+    fun add(
+        title: String,
+        category: SettingsCategory,
+        page: SettingsPage,
+        subtitle: String? = null,
+        keywords: String = "",
+    ) {
+        add(SettingsSearchEntry(title, category, page, subtitle, keywords))
+    }
+
+    add("Google account", SettingsCategory.ACCOUNT, SettingsPage.ACCOUNT, keywords = "sign in sign out profile")
+    add("Sign in with Google", SettingsCategory.ACCOUNT, SettingsPage.ACCOUNT, keywords = "login account")
+    if (ui.account.signedIn) add("Sign out", SettingsCategory.ACCOUNT, SettingsPage.ACCOUNT, keywords = "logout account")
+    add("YouTube Music Premium", SettingsCategory.ACCOUNT, SettingsPage.ACCOUNT, keywords = "premium membership override")
+
+    add("Autoplay", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "queue")
+    add("Smart shuffle", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "shuffle queue")
+    add("Resume playback when the app opens", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "startup resume")
+    add("Pick up the queue from other devices", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "handoff sync")
+    add("Fade when pausing", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "pause fade")
+    add("Keep the screen on while music plays", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "screen awake")
+    add("Hide explicit songs", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK)
+    add("Show podcasts", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK)
+    add("Show comments", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "player tabs")
+    add("Restricted Mode", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK)
+    add("Hidden songs", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "unhide all")
+    add("Sound & effects", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "audio normalization equalizer eq speed pitch transpose reverb")
+    add("Volume normalization", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "loud quiet normal off")
+    add("Equalizer", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "eq")
+    add("EQ preset", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "equalizer preset")
+    add("Speed and effects", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "playback speed pitch transpose reverb")
+    add("Keep the pitch", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS)
+    add("Transpose", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "semitones pitch")
+    add("Reverb", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS)
+    add("Remembered songs", SettingsCategory.PLAYBACK, SettingsPage.SOUND_EFFECTS, keywords = "per-song effects forget all")
+    add("Dislike button in the player", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "ratings")
+    add("Rating icons in song lists", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "ratings")
+    add("Dim disliked songs", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "ratings")
+    add("Dislike skips to the next track", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "ratings")
+    add("Hold to remove like", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "ratings")
+    add("Play songs, not music videos", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "video")
+    add("Show music videos", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "video")
+    add("Hide videos in search", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "video search")
+    add("Skip non-music parts", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "video")
+    add("Video quality", SettingsCategory.PLAYBACK, SettingsPage.PLAYBACK, keywords = "resolution 4k 1080p 720p")
+
+    add("Accent color", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "theme color cover art")
+    add("App font", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "typography")
+    add("Now playing cover", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "spinning record rounded")
+    add("Spinning speed", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "record rotation")
+    add("Ambient light", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "backdrop")
+    add("Animated covers", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "canvas apple music clips")
+    add("Reduce background motion", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "animation motion")
+    if (isCarBox) add("Car high-contrast glass", SettingsCategory.APPEARANCE, SettingsPage.APPEARANCE, keywords = "contrast car")
+
+    add("Lyrics font", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "typography")
+    add("Romanization", SettingsCategory.LYRICS, SettingsPage.LYRICS)
+    add("Romanized lines only", SettingsCategory.LYRICS, SettingsPage.LYRICS)
+    add("Translation", SettingsCategory.LYRICS, SettingsPage.LYRICS)
+    add("Translate into", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "language")
+    add("Skip translation for", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "languages")
+    add("NetEase lyrics", SettingsCategory.LYRICS, SettingsPage.LYRICS)
+    add("Text size", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "lyrics font size")
+    add("Line weight", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "lyrics font weight")
+    add("Translation size", SettingsCategory.LYRICS, SettingsPage.LYRICS)
+    add("Lyrics timing", SettingsCategory.LYRICS, SettingsPage.LYRICS_TIMING, keywords = "offset delay sync")
+    add("Timing offset", SettingsCategory.LYRICS, SettingsPage.LYRICS_TIMING, keywords = "offset delay sync")
+    add("Word-synced trim", SettingsCategory.LYRICS, SettingsPage.LYRICS_TIMING, keywords = "offset")
+    add("Line-synced trim", SettingsCategory.LYRICS, SettingsPage.LYRICS_TIMING, keywords = "offset")
+    add("Lyrics sources", SettingsCategory.LYRICS, SettingsPage.LYRICS_SOURCES, keywords = "providers order")
+    for ((_, label) in LYRICS_PROVIDERS) {
+        add(label, SettingsCategory.LYRICS, SettingsPage.LYRICS_SOURCES, keywords = "lyrics source provider")
+    }
+
+    add("Song info language", SettingsCategory.LANGUAGE, SettingsPage.LANGUAGE, keywords = "content language region locale")
+    add("Song info country", SettingsCategory.LANGUAGE, SettingsPage.LANGUAGE, keywords = "content country region locale")
+    add("Voice search language", SettingsCategory.LANGUAGE, SettingsPage.LANGUAGE, keywords = "microphone voice recognition")
+
+    add("ListenBrainz", SettingsCategory.CONNECTIONS, SettingsPage.CONNECTIONS, keywords = "scrobble token profile")
+    add("Proxy", SettingsCategory.CONNECTIONS, SettingsPage.CONNECTIONS, keywords = "network system custom address")
+    add("Audio sources", SettingsCategory.CONNECTIONS, SettingsPage.AUDIO_SOURCES, keywords = "add-on servers add remove")
+    add("Download from sources", SettingsCategory.CONNECTIONS, SettingsPage.AUDIO_SOURCES, keywords = "offline audio sources")
+
+    add("General", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_GENERAL, keywords = "open on copy links hidden home")
+    add("Storage & downloads", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_STORAGE, keywords = "cache mobile data downloads")
+    add("Open on", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_GENERAL, keywords = "start page home library search explore")
+    add("Copy as YouTube links", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_GENERAL, keywords = "share links")
+    add("Hidden on Home", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_GENERAL, keywords = "hidden sections show")
+    add("Cache", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_STORAGE, keywords = "storage clear cache")
+    add("Clear cache", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_STORAGE, keywords = "storage")
+    add("Download on mobile data", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_STORAGE, keywords = "cellular data downloads")
+    add("Listening history", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_HISTORY, keywords = "local sqlite privacy")
+    add("Keep listening history", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_HISTORY)
+    add("Export JSONL", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_HISTORY, keywords = "history export")
+    add("Clear history", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_HISTORY, keywords = "delete listening history danger")
+    add("Updates", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_UPDATES, keywords = "app update version")
+    add("Check for updates", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_UPDATES, keywords = "update version")
+    add("Install update", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_UPDATES, keywords = "update version")
+    add("Check for updates automatically", SettingsCategory.ADVANCED, SettingsPage.ADVANCED_UPDATES, keywords = "auto update")
+
+    add("About", SettingsCategory.ABOUT, SettingsPage.ABOUT, keywords = "version app core unofficial")
+    add("App version", SettingsCategory.ABOUT, SettingsPage.ABOUT, keywords = "about version")
+    add("Core version", SettingsCategory.ABOUT, SettingsPage.ABOUT, keywords = "about version rust")
 }
 
 @Composable
@@ -3246,6 +4234,7 @@ private fun SettingsToggleRow(
     accent: Color,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val surface = accentSurface(accent)
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3260,7 +4249,13 @@ private fun SettingsToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = YtmTokens.Text, checkedTrackColor = accent),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = surface.content,
+                checkedTrackColor = surface.container,
+                uncheckedThumbColor = YtmTokens.TextDim,
+                uncheckedTrackColor = Color.White.copy(alpha = 0.12f),
+                uncheckedBorderColor = YtmTokens.TextDim,
+            ),
         )
     }
 }
@@ -3284,15 +4279,16 @@ private fun SettingsStepperRow(
                 Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
             }
         }
-        OutlinedButton(onClick = onMinus, modifier = Modifier.size(40.dp), contentPadding = PaddingValues(0.dp)) {
+        OutlinedButton(onClick = onMinus, modifier = Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) {
             Text("−", style = MaterialTheme.typography.titleMedium)
         }
         Text(
             text = valueLabel,
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
             modifier = Modifier.padding(horizontal = 10.dp),
+            maxLines = 1,
         )
-        OutlinedButton(onClick = onPlus, modifier = Modifier.size(40.dp), contentPadding = PaddingValues(0.dp)) {
+        OutlinedButton(onClick = onPlus, modifier = Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) {
             Text("+", style = MaterialTheme.typography.titleMedium)
         }
     }
@@ -3345,31 +4341,62 @@ private fun SongInfoPickerRow(
     onSelect: (String?) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { showPicker = true }
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+    val fontScale = LocalDensity.current.fontScale
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(8.dp))
+        .clickable { showPicker = true }
+        .padding(vertical = 10.dp)
+    if (fontScale >= 1.25f) {
+        Column(modifier = rowModifier) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle.isNotBlank()) {
                 Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
             }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = currentLabel,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = YtmTokens.TextDim,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
         }
-        Text(
-            text = currentLabel,
-            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = accent,
-            maxLines = 1,
-        )
-        Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            tint = YtmTokens.TextDim,
-            modifier = Modifier.padding(start = 6.dp),
-        )
+    } else {
+        Row(
+            modifier = rowModifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                if (subtitle.isNotBlank()) {
+                    Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = YtmTokens.TextFaint)
+                }
+            }
+            Text(
+                text = currentLabel,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 160.dp),
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = YtmTokens.TextDim,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
     }
 
     if (showPicker) {
@@ -3399,7 +4426,7 @@ private fun SongInfoPickerRow(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .selectable(selected = selected, role = Role.RadioButton) {
                                 onSelect(code)
                                 showPicker = false
                             }

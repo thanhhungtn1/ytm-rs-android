@@ -61,6 +61,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -173,6 +175,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -198,6 +203,9 @@ import com.ytmrs.android.ui.RecognizeState
 import com.ytmrs.android.ui.isCurrentSong
 import com.ytmrs.android.core.compactCount
 import com.ytmrs.android.ui.theme.YtmTokens
+import com.ytmrs.android.ui.theme.accentButtonColors
+import com.ytmrs.android.ui.theme.accentContentColor
+import com.ytmrs.android.ui.theme.accentSurface
 import com.ytmrs.android.voice.VoiceLanguageOption
 import com.ytmrs.android.voice.initialVoiceLanguagePickerIndex
 import com.ytmrs.android.voice.voiceLanguagePickerOptions
@@ -260,8 +268,9 @@ fun YtmAppBrandRow(modifier: Modifier = Modifier) {
 }
 
 /**
- * Thin seekable timeline for the sticky (mini/floating) now-playing bar.
- * Consumes its own tap/drag so seeking never expands the bar or skips tracks.
+ * Seekable timeline for the sticky (mini/floating) now-playing bar. A Material slider
+ * gives a 48dp touch target, a visible thumb, drag/tap seeking and TalkBack's
+ * progress/setProgress semantics; the elapsed/total time is announced as state.
  */
 @Composable
 fun YtmSeekTimelineStrip(
@@ -273,55 +282,34 @@ fun YtmSeekTimelineStrip(
 ) {
     val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     val dur = durationMs.coerceAtLeast(1L)
-    val progress = (positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-    var widthPx by remember { mutableFloatStateOf(1f) }
-    fun seekAt(x: Float) {
-        if (widthPx > 0f) onSeek(((x / widthPx).coerceIn(0f, 1f) * dur).toLong())
-    }
-    Box(
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    val liveFraction = (positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val fraction = scrubFraction ?: liveFraction
+    val surface = accentSurface(accent)
+    val shownMs = (fraction * dur).toLong()
+    Slider(
+        value = fraction,
+        onValueChange = { scrubFraction = it },
+        onValueChangeFinished = {
+            val target = ((scrubFraction ?: liveFraction).coerceIn(0f, 1f) * dur).toLong()
+            scrubFraction = null
+            onSeek(target)
+        },
+        valueRange = 0f..1f,
+        colors = SliderDefaults.colors(
+            thumbColor = surface.container,
+            activeTrackColor = surface.container,
+            inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+            activeTickColor = Color.Transparent,
+            inactiveTickColor = Color.Transparent,
+        ),
         modifier = modifier
             .fillMaxWidth()
-            .height(16.dp)
-            .onSizeChanged { widthPx = it.width.toFloat() }
-            .pointerInput(durationMs) {
-                detectTapGestures { offset -> seekAt(offset.x) }
-            }
-            .pointerInput(durationMs) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    seekAt(change.position.x)
-                }
+            .height(48.dp)
+            .semantics {
+                stateDescription = "${formatDurationMs(shownMs)} of ${formatDurationMs(durationMs.coerceAtLeast(0L))}"
             },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color.White.copy(alpha = 0.14f)),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(progress)
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(accent),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(progress)
-                .padding(end = 0.dp),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-            )
-        }
-    }
+    )
 }
 
 /** Side-menu body used as the bring-up drawer inside full-screen Now Playing (non-TV). */
@@ -345,6 +333,7 @@ fun YtmSideMenuContent(
             .width(248.dp)
             .fillMaxSize()
             .background(Color(0xFF17131F))
+            .selectableGroup()
             .padding(horizontal = 12.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -358,7 +347,7 @@ fun YtmSideMenuContent(
                     .height(52.dp)
                     .clip(YtmTokens.CardShape)
                     .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
-                    .clickable { onNavigate(route) }
+                    .selectable(selected = selected, role = Role.Tab) { onNavigate(route) }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -374,7 +363,7 @@ fun YtmSideMenuContent(
                 }
                 Icon(
                     imageVector = icon,
-                    contentDescription = label,
+                    contentDescription = null,
                     tint = if (selected) YtmTokens.Text else YtmTokens.TextDim,
                     modifier = Modifier.size(22.dp),
                 )
@@ -541,7 +530,7 @@ fun NewPlaylistDialog(
                 Button(
                     onClick = { onCreate(name) },
                     enabled = name.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+                    colors = accentButtonColors(accent),
                 ) {
                     Text("Create")
                 }
@@ -804,7 +793,7 @@ fun YtmMoodChipsRow(
 ) {
     if (chips.isEmpty()) return
     LazyRow(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().selectableGroup(),
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -820,7 +809,7 @@ fun YtmMoodChipsRow(
                         if (chip.selected) accent else YtmTokens.GlassBorder,
                         RoundedCornerShape(18.dp),
                     )
-                    .clickable { onChipClick(chip) }
+                    .selectable(selected = chip.selected, role = Role.Tab) { onChipClick(chip) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 Text(
@@ -954,12 +943,12 @@ fun YtmSearchPill(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(accent),
+                    .background(accentSurface(accent).container),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Mic,
                     contentDescription = stringResource(R.string.voice_search_label),
-                    tint = YtmTokens.Text,
+                    tint = accentContentColor(accent),
                     modifier = Modifier.size(24.dp),
                 )
             }
@@ -1107,119 +1096,148 @@ fun YtmTrackActionSheet(
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-            SheetActionRow(Icons.Rounded.PlayArrow, "Play now", accent) {
+            // Primary action stays pinned above the grouped sections.
+            SheetActionRow(
+                Icons.Rounded.PlayArrow,
+                "Play now",
+                accentContentColor(accent),
+                container = accentSurface(accent).container,
+            ) {
                 onPlayNow(); onDismiss()
             }
-            SheetActionRow(Icons.Rounded.PlaylistPlay, "Play next", YtmTokens.Text) {
-                onPlayNext(); onDismiss()
+
+            SheetSection("Playback") {
+                SheetActionRow(Icons.Rounded.PlaylistPlay, "Play next", YtmTokens.Text) {
+                    onPlayNext(); onDismiss()
+                }
+                SheetActionRow(Icons.Rounded.PlaylistAdd, "Add to queue", YtmTokens.Text) {
+                    onAddToQueue(); onDismiss()
+                }
+                SheetActionRow(Icons.Rounded.Radio, "Start radio", YtmTokens.Text) {
+                    onStartRadio(); onDismiss()
+                }
             }
-            SheetActionRow(Icons.Rounded.PlaylistAdd, "Add to queue", YtmTokens.Text) {
-                onAddToQueue(); onDismiss()
-            }
-            SheetActionRow(Icons.Rounded.Radio, "Start radio", YtmTokens.Text) {
-                onStartRadio(); onDismiss()
-            }
+
             val albumId = track.albumId
             val albumName = track.album
-            if (!albumId.isNullOrBlank() && !albumName.isNullOrBlank() && onOpenAlbum != null) {
-                SheetActionRow(Icons.Rounded.Album, "Go to album", YtmTokens.Text) {
-                    onOpenAlbum(albumId, albumName); onDismiss()
-                }
-            }
             val artistId = track.artistId
-            if (!artistId.isNullOrBlank() && onOpenArtist != null) {
-                SheetActionRow(Icons.Rounded.Person, "Go to artist", YtmTokens.Text) {
-                    onOpenArtist(artistId, track.artists); onDismiss()
+            val openAlbum = onOpenAlbum
+            val albumTarget = if (!albumId.isNullOrBlank() && !albumName.isNullOrBlank()) albumId to albumName else null
+            val openArtist = onOpenArtist
+            val artistTarget = if (!artistId.isNullOrBlank()) artistId to track.artists else null
+            if ((albumTarget != null && openAlbum != null) || (artistTarget != null && openArtist != null)) {
+                SheetSection("Go to") {
+                    if (albumTarget != null && openAlbum != null) {
+                        SheetActionRow(Icons.Rounded.Album, "Go to album", YtmTokens.Text) {
+                            openAlbum(albumTarget.first, albumTarget.second); onDismiss()
+                        }
+                    }
+                    if (artistTarget != null && openArtist != null) {
+                        SheetActionRow(Icons.Rounded.Person, "Go to artist", YtmTokens.Text) {
+                            openArtist(artistTarget.first, artistTarget.second); onDismiss()
+                        }
+                    }
                 }
             }
+
             if (vm != null) {
-                SheetActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist", YtmTokens.Text) {
-                    showAddToPlaylist = true
-                }
-                if (songSaved != null) {
+                SheetSection("Library") {
+                    SheetActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist", YtmTokens.Text) {
+                        showAddToPlaylist = true
+                    }
+                    if (songSaved != null) {
+                        SheetActionRow(
+                            if (songSaved == true) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircle,
+                            if (songSaved == true) "Saved to library" else "Save to library",
+                            YtmTokens.Text,
+                        ) {
+                            vm.saveSongToggle(track, songSaved != true) { saved -> songSaved = saved }
+                        }
+                    }
+                    if (speedPinned != null) {
+                        SheetActionRow(
+                            Icons.Rounded.PushPin,
+                            if (speedPinned == true) "Unpin from Speed dial" else "Pin to Speed dial",
+                            YtmTokens.Text,
+                        ) {
+                            val nowPinned = speedPinned != true
+                            vm.setSpeedDial("song", track.id, nowPinned)
+                            speedPinned = nowPinned
+                        }
+                    }
                     SheetActionRow(
-                        if (songSaved == true) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircle,
-                        if (songSaved == true) "Saved to library" else "Save to library",
+                        Icons.Rounded.Download,
+                        when (downloadState) {
+                            "done" -> "Remove download"
+                            "pending" -> "Downloading… (tap to cancel)"
+                            else -> "Download"
+                        },
                         YtmTokens.Text,
                     ) {
-                        vm.saveSongToggle(track, songSaved != true) { saved -> songSaved = saved }
+                        if (downloadState != null) {
+                            vm.player.setTrackDownloaded(track, downloaded = false)
+                            downloadState = null
+                        } else if (vm.player.setTrackDownloaded(track, downloaded = true)) {
+                            downloadState = "pending"
+                        } else {
+                            vm.showToast("Downloads are off on mobile data — turn it on in Settings › Advanced › Downloads")
+                        }
                     }
-                }
-                if (speedPinned != null) {
+                    val sheetUi by vm.ui.collectAsStateWithLifecycle()
+                    val isHidden = track.id in sheetUi.hiddenSongs
                     SheetActionRow(
-                        Icons.Rounded.PushPin,
-                        if (speedPinned == true) "Unpin from Speed dial" else "Pin to Speed dial",
+                        if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        if (isHidden) "Unhide song" else "Hide song",
                         YtmTokens.Text,
                     ) {
-                        val nowPinned = speedPinned != true
-                        vm.setSpeedDial("song", track.id, nowPinned)
-                        speedPinned = nowPinned
+                        vm.toggleHideSong(track)
+                        onDismiss()
                     }
                 }
-                SheetActionRow(
-                    Icons.Rounded.Download,
-                    when (downloadState) {
-                        "done" -> "Remove download"
-                        "pending" -> "Downloading… (tap to cancel)"
-                        else -> "Download"
-                    },
-                    YtmTokens.Text,
-                ) {
-                    if (downloadState != null) {
-                        vm.player.setTrackDownloaded(track, downloaded = false)
-                        downloadState = null
-                    } else if (vm.player.setTrackDownloaded(track, downloaded = true)) {
-                        downloadState = "pending"
-                    } else {
-                        vm.showToast("Downloads are off on mobile data — turn it on in Settings › Advanced")
+
+                SheetSection("Share & info") {
+                    SheetActionRow(Icons.Rounded.Info, "Song credits", YtmTokens.Text) {
+                        showCredits = true
+                    }
+                    SheetActionRow(Icons.Rounded.Share, "Share", YtmTokens.Text) {
+                        val link = vm.songLink(track.id)
+                        runCatching {
+                            sheetContext.startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, link)
+                                    },
+                                    "Share",
+                                ),
+                            )
+                        }
+                        onDismiss()
                     }
                 }
-                val sheetUi by vm.ui.collectAsStateWithLifecycle()
-                val isHidden = track.id in sheetUi.hiddenSongs
-                SheetActionRow(
-                    if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                    if (isHidden) "Unhide song" else "Hide song",
-                    YtmTokens.Text,
-                ) {
-                    vm.toggleHideSong(track)
-                    onDismiss()
-                }
-                SheetActionRow(Icons.Rounded.Info, "Song credits", YtmTokens.Text) {
-                    showCredits = true
-                }
-                SheetActionRow(Icons.Rounded.Share, "Share", YtmTokens.Text) {
-                    val link = vm.songLink(track.id)
-                    runCatching {
-                        sheetContext.startActivity(
-                            Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, link)
-                                },
-                                "Share",
-                            ),
-                        )
-                    }
-                    onDismiss()
-                }
+
                 if (playlistId != null && playlistId != "uploads" && setId != null) {
-                    SheetActionRow(Icons.Rounded.KeyboardArrowUp, "Move up", YtmTokens.Text) {
-                        vm.moveTrackInPlaylist(playlistId, setId, beforeSetId)
-                        onDismiss()
-                    }
-                    SheetActionRow(Icons.Rounded.KeyboardArrowDown, "Move down", YtmTokens.Text) {
-                        vm.moveTrackInPlaylist(playlistId, setId, afterSetId)
-                        onDismiss()
-                    }
-                    SheetActionRow(Icons.Rounded.RemoveCircle, "Remove from this playlist", YtmTokens.Text) {
-                        vm.removeFromPlaylistAction(playlistId, track, setId)
-                        onDismiss()
+                    SheetSection("In this playlist") {
+                        SheetActionRow(Icons.Rounded.KeyboardArrowUp, "Move up", YtmTokens.Text) {
+                            vm.moveTrackInPlaylist(playlistId, setId, beforeSetId)
+                            onDismiss()
+                        }
+                        SheetActionRow(Icons.Rounded.KeyboardArrowDown, "Move down", YtmTokens.Text) {
+                            vm.moveTrackInPlaylist(playlistId, setId, afterSetId)
+                            onDismiss()
+                        }
+                        SheetActionRow(Icons.Rounded.RemoveCircle, "Remove from this playlist", Color(0xFFFF6B6B)) {
+                            vm.removeFromPlaylistAction(playlistId, track, setId)
+                            onDismiss()
+                        }
                     }
                 }
                 if (playlistId == "uploads") {
-                    SheetActionRow(Icons.Rounded.Delete, "Delete upload", YtmTokens.Text) {
-                        vm.deleteUpload(track)
-                        onDismiss()
+                    SheetSection("Danger zone") {
+                        SheetActionRow(Icons.Rounded.Delete, "Delete upload", Color(0xFFFF6B6B)) {
+                            vm.deleteUpload(track)
+                            onDismiss()
+                        }
                     }
                 }
             }
@@ -1541,14 +1559,15 @@ fun SpeedEffectsDialog(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf(50, 75, 90, 100, 110, 125, 150, 175, 200), key = { it }) { pct ->
                     val selected = ui.speedPercent == pct
+                    val surface = accentSurface(accent)
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
+                            .background(if (selected) surface.container else Color.White.copy(alpha = 0.08f))
                             .clickable { vm.setSpeedPercent(pct) }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
-                        Text("${pct / 100.0}×", style = MaterialTheme.typography.labelLarge, color = if (selected) Color.Black else YtmTokens.Text)
+                        Text("${pct / 100.0}×", style = MaterialTheme.typography.labelLarge, color = if (selected) surface.content else YtmTokens.Text)
                     }
                 }
             }
@@ -1697,18 +1716,57 @@ fun CanvasCover(
 }
 
 @Composable
+private fun SheetSection(title: String, content: @Composable () -> Unit) {
+    Spacer(modifier = Modifier.height(14.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = YtmTokens.TextFaint,
+                fontWeight = FontWeight.SemiBold,
+            ),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(YtmTokens.GlassBorder),
+        )
+    }
+    content()
+}
+
+@Composable
 private fun SheetActionRow(
     icon: ImageVector,
     label: String,
     tint: Color,
+    container: Color? = null,
     onClick: () -> Unit,
 ) {
+    val shape = YtmTokens.CardShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(YtmTokens.CardShape)
+            .padding(vertical = 1.dp)
+            .clip(shape)
+            .then(
+                if (container != null) {
+                    Modifier
+                        .background(container)
+                        .border(1.dp, YtmTokens.GlassBorder, shape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 13.dp),
+            .padding(horizontal = 10.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
@@ -1748,7 +1806,7 @@ fun YtmErrorRetry(
         Spacer(modifier = Modifier.height(14.dp))
         Button(
             onClick = onRetry,
-            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = YtmTokens.Text),
+            colors = accentButtonColors(accent),
         ) {
             Text("Retry")
         }
@@ -1793,10 +1851,12 @@ fun YtmSourceTogglePill(
             .clip(RoundedCornerShape(999.dp))
             .background(YtmTokens.GlassBar)
             .border(1.dp, YtmTokens.GlassBorder, RoundedCornerShape(999.dp))
+            .selectableGroup()
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        val surface = accentSurface(accent)
         listOf(
             Triple(MediaSourceMode.Song, "Song", Icons.Rounded.MusicNote),
             Triple(MediaSourceMode.Video, "Video", Icons.Rounded.Videocam),
@@ -1805,22 +1865,26 @@ fun YtmSourceTogglePill(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (selected) accent else Color.Transparent)
-                    .clickable(enabled = !loading) { onSelect(itemMode) }
+                    .background(if (selected) surface.container else Color.Transparent)
+                    .selectable(
+                        selected = selected,
+                        enabled = !loading,
+                        role = Role.Tab,
+                    ) { onSelect(itemMode) }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = label,
-                    tint = if (selected) Color.Black else YtmTokens.TextDim,
+                    contentDescription = null,
+                    tint = if (selected) surface.content else YtmTokens.TextDim,
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(
-                        color = if (selected) Color.Black else YtmTokens.TextDim,
+                        color = if (selected) surface.content else YtmTokens.TextDim,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     maxLines = 1,
@@ -2962,6 +3026,7 @@ private fun VoiceLanguagePickerRow(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(999.dp)
+    val surface = accentSurface(accent)
     val focusModifier = if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
     Row(
         modifier = Modifier
@@ -2970,7 +3035,7 @@ private fun VoiceLanguagePickerRow(
             .clip(shape)
             .background(
                 when {
-                    focused -> accent
+                    focused -> surface.container
                     selected -> accent.copy(alpha = 0.26f)
                     else -> Color.White.copy(alpha = 0.08f)
                 },
@@ -2982,7 +3047,7 @@ private fun VoiceLanguagePickerRow(
             )
             .then(focusModifier)
             .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2990,7 +3055,7 @@ private fun VoiceLanguagePickerRow(
             text = option.label,
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodyLarge,
-            color = if (focused) Color.Black else YtmTokens.Text,
+            color = if (focused) surface.content else YtmTokens.Text,
             fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2999,7 +3064,7 @@ private fun VoiceLanguagePickerRow(
             Icon(
                 Icons.Rounded.Check,
                 contentDescription = null,
-                tint = if (focused) Color.Black else accent,
+                tint = if (focused) surface.content else accent,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -3146,7 +3211,7 @@ fun YtmRecognizeSongDialog(
                         if (!current) {
                             Button(
                                 onClick = { onPlay(state.track) },
-                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                                colors = accentButtonColors(accent),
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -3172,7 +3237,7 @@ fun YtmRecognizeSongDialog(
                 is RecognizeState.Unsure -> {
                     Button(
                         onClick = { onSearch("${state.title} ${state.artist}".trim()) },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                        colors = accentButtonColors(accent),
                     ) {
                         Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
