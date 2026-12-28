@@ -10,6 +10,45 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.4.0 (2026-12-28, tag android-v0.4.0)
+
+Design and accessibility release: Settings is now a searchable index with focused pages, primary actions and lyrics meet contrast targets, and navigation controls work with TalkBack and larger touch targets.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.4.0.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.4.0.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.4.0
+
+- **Searchable Settings:** Settings is split into a category index with search
+  and focused pages (Account, Playback, Sound effects, Appearance, Lyrics,
+  Connections, Audio sources, Advanced, About) instead of one long scroll.
+- **Safer destructive actions:** clearing history, signing out, forgetting all
+  sound effects, and deleting a playlist ask for confirmation first; removing
+  an audio source, unhiding all songs, and hiding a Home shelf offer Undo.
+- **Readable colors:** accent-filled buttons and chips choose dark or light ink
+  automatically to meet 4.5:1 contrast across presets and cover-art accents.
+  Lyrics keep inactive lines and translations readable, and instrumental
+  breaks are labeled.
+- **TalkBack and touch targets:** tabs, bottom navigation, chips, and the car
+  sidebar expose selected state; the seek bar is 48dp high with adjustable
+  progress semantics; primary buttons keep readable labels.
+- **Player and Home layout:** Player tabs get their own scrollable row with
+  edge fades, the track title can use two lines, the track options sheet is
+  grouped, and the car player bar fits a full-width seek strip. Home caps long
+  inline track shelves with "Show all", the signed-out Library explains local
+  downloads and privacy, and Up Next removes songs by swipe with styled Sleep
+  timer and Speed controls.
+- **Small fixes:** solid mini-player and bottom-navigation backgrounds, system
+  navigation inset clearance, large-font picker wrapping, pluralized play
+  counts, and diagnostics hidden on release builds.
+
 ## 0.3.2 (2026-12-28, tag android-v0.3.2)
 
 Hotfix for songs still stopping around 30 seconds on some networks, including car boxes.
