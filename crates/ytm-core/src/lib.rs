@@ -666,10 +666,14 @@ impl CoreEngine {
             }
         }
         if prefer_hls {
-            self.resolve_hls_stream(video_id).await
-        } else {
-            self.resolve_stream(video_id).await
+            match self.resolve_hls_stream(video_id).await {
+                Ok(stream) => return Ok(stream),
+                // An age-restricted, Premium-only or upload song may have no anonymous
+                // HLS rendition: the signed-in progressive path can still play it.
+                Err(e) => log::warn!("HLS stream failed for {video_id}, falling back to progressive: {e:#}"),
+            }
         }
+        self.resolve_stream(video_id).await
     }
 
     pub async fn resolve_video_stream(&self, video_id: &str, max_height: u32) -> anyhow::Result<ResolvedVideoStream> {

@@ -9,6 +9,7 @@ import com.ytmrs.android.media.MediaSourceMode
 import com.ytmrs.android.media.RepeatMode
 import com.ytmrs.android.media.SkipPreviousAction
 import com.ytmrs.android.media.appendRangeParam
+import com.ytmrs.android.media.audioRecoveryPrefersHls
 import com.ytmrs.android.media.computeVideoHardwareProfile
 import com.ytmrs.android.media.decideInitialSourceMode
 import com.ytmrs.android.media.decideNextPrequeueIndex
@@ -282,6 +283,14 @@ class PlaybackAndLyricsLogicTest {
             secondGoogleVideoHost("https://rr3---sn-a5msen7l.googlevideo.com/videoplayback?mn=sn-a5mekn6s,sn-a5msen7l&fvip=3"),
         )
         assertNull(secondGoogleVideoHost("https://example.com/videoplayback?mn=sn-a,sn-b&fvip=1"))
+    }
+
+    @Test
+    fun audioRecoveryPrefersHlsFirstThenSwitchesStreamKind() {
+        assertTrue(audioRecoveryPrefersHls(attempt = 0, failedStreamWasHls = false))
+        assertTrue(audioRecoveryPrefersHls(attempt = 0, failedStreamWasHls = true))
+        assertFalse(audioRecoveryPrefersHls(attempt = 1, failedStreamWasHls = true))
+        assertTrue(audioRecoveryPrefersHls(attempt = 1, failedStreamWasHls = false))
     }
 
     @Test

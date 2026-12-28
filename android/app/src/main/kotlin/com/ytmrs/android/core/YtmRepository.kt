@@ -220,6 +220,10 @@ class YtmRepository private constructor(context: Context) {
     suspend fun resolveHlsStream(videoId: String): Result<FfiResolvedStream> =
         ioRun { uniffi.ytm_android_ffi.resolveHlsStream(videoId) }
 
+    /** Playback starts on HLS (no 1 MiB progressive cutoff), then falls back to a file URL. */
+    suspend fun resolvePlaybackStream(videoId: String): Result<FfiResolvedStream> =
+        resolveHlsStream(videoId).recoverCatching { resolveStream(videoId).getOrThrow() }
+
     suspend fun resolveStreamForTrack(
         track: FfiTrack,
         forDownload: Boolean = false,

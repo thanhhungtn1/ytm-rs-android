@@ -652,24 +652,16 @@ class PlaybackService : MediaLibraryService() {
      * wait, deferred. Cached, since the same song may be reached again.
      */
     private fun resolveStreamBlocking(videoId: String): FfiResolvedStream? {
-        streamResolveCache[videoId]
-            ?.takeIf { !PlaybackService.preferHlsAudio || it.isHls }
-            ?.let { return it }
+        streamResolveCache[videoId]?.let { return it }
         val resolved = runBlocking { resolvePlaybackStream(videoId).getOrNull() } ?: return null
         if (streamResolveCache.size > 128) streamResolveCache.clear()
         streamResolveCache[videoId] = resolved
         return resolved
     }
 
-    /** HLS audio once YouTube has refused progressive URLs on this network. */
+    /** HLS audio first, which keeps playing where progressive URLs stop after 1 MiB. */
     private suspend fun resolvePlaybackStream(videoId: String): Result<FfiResolvedStream> =
-        if (PlaybackService.preferHlsAudio) {
-            repository.resolveHlsStream(videoId).recoverCatching {
-                repository.resolveStream(videoId).getOrThrow()
-            }
-        } else {
-            repository.resolveStream(videoId)
-        }
+        repository.resolvePlaybackStream(videoId)
 
     private fun MediaItem.toAutoTrack(videoId: String): FfiTrack {
         val metadata = mediaMetadata
@@ -880,13 +872,6 @@ class PlaybackService : MediaLibraryService() {
 
         @Volatile
         var isTrackTransitionInProgress: Boolean = false
-
-        /**
-         * Set once a progressive YouTube audio URL was refused or cut off on this
-         * network: later songs resolve their HLS audio rendition from the start.
-         */
-        @Volatile
-        var preferHlsAudio: Boolean = false
 
         private const val TAG = "PlaybackService"
     }
