@@ -10,6 +10,29 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.4.1 (2026-12-28, tag android-v0.4.1)
+
+Hotfix for two phone player regressions in 0.4.0.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.4.1.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.4.1.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.4.1
+
+- **Compact seek bar:** the player timeline keeps its 48dp touch target and
+  TalkBack controls, but draws a thin 3dp track and 10dp thumb again so it no
+  longer crowds the sticky player bar.
+- **Up Next highlight:** queue rows now have an opaque background, so the red
+  swipe-to-remove layer no longer shows through every row; only the current
+  song gets a subtle accent tint.
+
 ## 0.4.0 (2026-12-28, tag android-v0.4.0)
 
 Design and accessibility release: Settings is now a searchable index with focused pages, primary actions and lyrics meet contrast targets, and navigation controls work with TalkBack and larger touch targets.
