@@ -252,6 +252,18 @@ object Downloads {
 
 /** The foreground download service; the manager itself lives in [Downloads]. */
 class YtmDownloadService : androidx.media3.exoplayer.offline.DownloadService(FOREGROUND_NOTIFICATION_ID) {
+    override fun onCreate() {
+        super.onCreate()
+        val channel = android.app.NotificationChannel(
+            CHANNEL_ID,
+            "Download progress and status",
+            android.app.NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Shows music downloads in progress"
+        }
+        getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
     override fun getDownloadManager(): DownloadManager = Downloads.getManager(this)
 
     override fun getScheduler(): androidx.media3.exoplayer.scheduler.Scheduler =
@@ -263,7 +275,7 @@ class YtmDownloadService : androidx.media3.exoplayer.offline.DownloadService(FOR
     ): android.app.Notification =
         helper.buildProgressNotification(
             this,
-            notificationId,
+            com.ytmrs.android.R.drawable.ic_download_notification,
             null,
             null,
             downloads,
@@ -271,9 +283,7 @@ class YtmDownloadService : androidx.media3.exoplayer.offline.DownloadService(FOR
         )
 
     private val helper by lazy {
-        androidx.media3.exoplayer.offline.DownloadNotificationHelper(this, CHANNEL_ID).apply {
-            // The helper creates its channel on first use; nothing to do here.
-        }
+        androidx.media3.exoplayer.offline.DownloadNotificationHelper(this, CHANNEL_ID)
     }
 
     companion object {
