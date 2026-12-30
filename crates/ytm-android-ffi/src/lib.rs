@@ -212,6 +212,15 @@ pub struct FfiLyricsExtraLine {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct FfiLyricsExtras {
+    pub lines: Vec<FfiLyricsExtraLine>,
+    /// Source language detected while translating or detecting, when the service named one.
+    pub detected_lang: Option<String>,
+    /// Translation language actually used (may be the fallback language).
+    pub target: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiChannel {
     pub name: String,
     pub handle: Option<String>,
@@ -1755,16 +1764,50 @@ pub fn fetch_canvas_clip(track: FfiTrack) -> Option<String> {
 
 /// Romanization/translation for lyric lines, index-aligned (empty guesses stay empty).
 #[uniffi::export]
-pub fn fetch_lyrics_extras(cache_key: String, lines: Vec<String>, lang: Option<String>, target: String, roman: bool, translate: bool) -> Vec<FfiLyricsExtraLine> {
-    let Some(c) = core().ok() else { return lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect() };
-    let extras = c.runtime().block_on(c.lyrics_extras(&cache_key, lines.clone(), lang.as_deref(), &target, roman, translate));
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_lyrics_extras(
+    cache_key: String,
+    lines: Vec<String>,
+    lang: Option<String>,
+    target: String,
+    fallback_target: Option<String>,
+    roman: bool,
+    translate: bool,
+    detect: bool,
+) -> FfiLyricsExtras {
+    let empty = || FfiLyricsExtras {
+        lines: lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect(),
+        detected_lang: None,
+        target: target.clone(),
+    };
+    let Some(c) = core().ok() else { return empty() };
+    let extras = c.runtime().block_on(c.lyrics_extras(
+        &cache_key,
+        lines.clone(),
+        lang.as_deref(),
+        &target,
+        fallback_target.as_deref(),
+        roman,
+        translate,
+        detect,
+    ));
     match extras {
-        Some(e) => (0..lines.len()).map(|i| FfiLyricsExtraLine {
-            roman: e.roman.get(i).cloned().flatten(),
-            trans: e.trans.get(i).cloned().flatten(),
-        }).collect(),
-        None => lines.iter().map(|_| FfiLyricsExtraLine { roman: None, trans: None }).collect(),
+        Some((used, e)) => FfiLyricsExtras {
+            lines: (0..lines.len()).map(|i| FfiLyricsExtraLine {
+                roman: e.roman.get(i).cloned().flatten(),
+                trans: e.trans.get(i).cloned().flatten(),
+            }).collect(),
+            detected_lang: e.detected_lang.clone(),
+            target: used,
+        },
+        None => empty(),
     }
+}
+
+/// Whether this build has no key for the hosted lyrics proxy and uses only the other sources.
+#[uniffi::export]
+pub fn lyrics_proxy_unavailable() -> bool {
+    ytm_core::lyrics::proxy_unavailable()
 }
 
 #[uniffi::export]
@@ -1776,6 +1819,21 @@ pub fn scrobble_title(title: String) -> String {
 pub fn fetch_public_like_count(video_id: String) -> Result<Option<u64>, AndroidCoreError> {
     let c = core()?;
     c.runtime().block_on(c.public_like_count(&video_id)).map_err(err)
+}
+
+/// Days since 1970-01-01 when the video was uploaded, if YouTube says.
+#[uniffi::export]
+pub fn fetch_upload_date(video_id: String) -> Result<Option<i64>, AndroidCoreError> {
+    let c = core()?;
+    c.runtime().block_on(c.upload_date(&video_id)).map_err(err)
+}
+
+/// How many times YouTube Music counts the song as played, if it says.
+#[uniffi::export]
+pub fn fetch_song_plays(track: FfiTrack) -> Result<Option<u64>, AndroidCoreError> {
+    let c = core()?;
+    let core_track = to_core_track(&track);
+    c.runtime().block_on(c.song_plays(&core_track)).map_err(err)
 }
 
 #[uniffi::export]

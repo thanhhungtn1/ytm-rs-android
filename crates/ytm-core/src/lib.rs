@@ -1294,6 +1294,16 @@ impl CoreEngine {
         heatmap::fetch(&self.http, video_id).await.map(|info| info.likes)
     }
 
+    /// The day a video was uploaded, as days since 1970-01-01.
+    pub async fn upload_date(&self, video_id: &str) -> anyhow::Result<Option<i64>> {
+        innertube::upload_date(&self.http, video_id).await
+    }
+
+    /// How many times YouTube Music counts a song as played.
+    pub async fn song_plays(&self, track: &model::Track) -> anyhow::Result<Option<u64>> {
+        ytm::song_plays(&self.api, track).await
+    }
+
     /// A song's credits, as "View song credits" shows them (empty for videos/uploads).
     pub async fn song_credits(&self, video_id: &str) -> anyhow::Result<Vec<ytm::Credit>> {
         ytm::credits(&self.api, video_id).await
@@ -1371,8 +1381,12 @@ impl CoreEngine {
     }
 
     /// Romanization and translation for lyric lines (desktop `Req::LyricsExtras`).
-    pub async fn lyrics_extras(&self, cache_key: &str, lines: Vec<String>, lang: Option<&str>, target: &str, roman: bool, translate: bool) -> Option<translate::Extras> {
-        self.translate.extras(cache_key, &lines, lang, target, roman, translate).await
+    /// `fallback_target`: used when the lyrics turn out to already be in `target` despite
+    /// missing or wrong provider metadata. `detect`: the detected source language matters
+    /// to the caller (the listener skips some languages).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn lyrics_extras(&self, cache_key: &str, lines: Vec<String>, lang: Option<&str>, target: &str, fallback_target: Option<&str>, roman: bool, translate: bool, detect: bool) -> Option<(String, translate::Extras)> {
+        self.translate.extras(cache_key, &lines, lang, target, fallback_target, roman, translate, detect).await
     }
 }
 

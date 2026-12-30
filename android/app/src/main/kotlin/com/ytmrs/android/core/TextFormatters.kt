@@ -75,6 +75,11 @@ fun compactCount(n: ULong, localeTag: String): String {
     return decimal + units[at].second
 }
 
+/** "Oct 24, 2009", as desktop Song info shows an upload date (days since 1970-01-01). */
+fun formatUploadDate(epochDay: Long): String =
+    java.time.LocalDate.ofEpochDay(epochDay)
+        .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US))
+
 /** One clickable piece of a description's closing credit: words and the address after them. */
 data class CreditPart(val words: String, val url: String?)
 

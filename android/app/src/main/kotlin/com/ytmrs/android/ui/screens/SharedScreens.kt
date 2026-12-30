@@ -3245,6 +3245,20 @@ private fun SettingsLyricsPage(
             )
             if (ui.contentLanguageOptions.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
+                SongInfoPickerRow(
+                    title = "Fallback translation language",
+                    subtitle = "Used when the song's lyrics are already in the main translation language.",
+                    currentLabel = ui.lyricsFallbackLanguage?.let { code ->
+                        ui.contentLanguageOptions.firstOrNull { it.code == code }?.label ?: code
+                    } ?: "None",
+                    options = listOf(null to "None") + ui.contentLanguageOptions.map { it.code to it.label },
+                    selectedCode = ui.lyricsFallbackLanguage,
+                    accent = accent,
+                    onSelect = { code -> vm.setLyricsFallbackLanguage(code) },
+                )
+            }
+            if (ui.contentLanguageOptions.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Text("Skip translation for", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
                 Text(
                     "Languages you understand won't be translated.",
@@ -3374,6 +3388,14 @@ private fun SettingsLyricsSourcesPage(
                 style = MaterialTheme.typography.bodySmall,
                 color = YtmTokens.TextDim,
             )
+            if (ui.lyricsProxyUnavailable) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Better Lyrics, BiniLyrics, QQ Music (Portato) and KuGou (Legato) need a lyrics proxy key. The other sources work here too.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = YtmTokens.TextFaint,
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             for ((key, label) in LYRICS_PROVIDERS) {
                 SettingsToggleRow(
@@ -4167,6 +4189,7 @@ private fun settingsSearchEntries(
     add("Romanized lines only", SettingsCategory.LYRICS, SettingsPage.LYRICS)
     add("Translation", SettingsCategory.LYRICS, SettingsPage.LYRICS)
     add("Translate into", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "language")
+    add("Fallback translation language", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "language other")
     add("Skip translation for", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "languages")
     add("NetEase lyrics", SettingsCategory.LYRICS, SettingsPage.LYRICS)
     add("Text size", SettingsCategory.LYRICS, SettingsPage.LYRICS, keywords = "lyrics font size")
@@ -4314,6 +4337,7 @@ private val LYRICS_PROVIDERS: List<Pair<String, String>> = listOf(
     "unison-wordsynced" to "Unison (word)",
     "portato-richsynced" to "QQ Music (Portato)",
     "netease-wordsynced" to "NetEase (word)",
+    "lrclib-wordsynced" to "LRCLib (word)",
     "bLyrics-synced" to "Better Lyrics (synced)",
     "unison-synced" to "Unison (synced)",
     "binimum-synced" to "BiniLyrics (synced)",

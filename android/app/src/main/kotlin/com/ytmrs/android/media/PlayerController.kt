@@ -1156,8 +1156,13 @@ class PlayerController private constructor(
     private fun maybeApplyLyricsExtras(generation: Long, track: FfiTrack, lyrics: FfiLyricsResult) {
         val store = repository.sessionStore
         val needRoman = store.getLyricsRomanization()
-        val allowTranslate = store.getLyricsTranslation() &&
-            SessionStore.shouldTranslateLyrics(lyrics.language, store.getLyricsSkipLanguages())
+        val skip = store.getLyricsSkipLanguages()
+        val target = SessionStore.lyricsTargetLanguage(lyrics.language, store.getLyricsTargetLanguage(), store.getLyricsFallbackLanguage())
+        val fallbackTarget = SessionStore.lyricsFallbackFor(lyrics.language, store.getLyricsTargetLanguage(), store.getLyricsFallbackLanguage())
+        val allowTranslate = store.getLyricsTranslation() && SessionStore.shouldTranslateLyrics(lyrics.language, skip)
+        // With a skip list and no language from the source, ask the service to detect it even
+        // when lines arrived translated; the player hides translations for skipped languages.
+        val detect = store.getLyricsTranslation() && skip.isNotEmpty()
         if (!allowTranslate && lyrics.lines.any { !it.translated.isNullOrBlank() }) {
             _state.update { state ->
                 val cur = state.lyrics ?: return@update state
@@ -1165,22 +1170,25 @@ class PlayerController private constructor(
                 state.copy(lyrics = cur.copy(lines = cur.lines.map { it.copy(translated = null) }))
             }
         }
-        if (!needRoman && !allowTranslate) return
         val needsExtras = lyrics.lines.any { line ->
             !line.instrumental && line.text.isNotBlank() &&
                 ((needRoman && line.romanized.isNullOrBlank()) ||
                     (allowTranslate && line.translated.isNullOrBlank()))
-        }
+        } || (allowTranslate && detect && lyrics.language.isNullOrBlank())
         if (!needsExtras) return
         scope.launch {
-            val extras = repository.fetchLyricsExtras(
+            val result = repository.fetchLyricsExtras(
                 cacheKey = "${track.id}_${lyrics.providerKey}",
                 lines = lyrics.lines.map { it.text },
                 lang = lyrics.language,
-                target = store.getLyricsTargetLanguage(),
+                target = target,
+                fallbackTarget = fallbackTarget,
                 roman = needRoman,
                 translate = allowTranslate,
+                detect = detect,
             ).getOrNull() ?: return@launch
+            val extras = result.lines
+            val showTranslation = SessionStore.lyricsTranslationVisible(allowTranslate, result.detectedLang, skip)
             if (generation != playGeneration) return@launch
             _state.update { state ->
                 val currentLyrics = state.lyrics ?: return@update state
@@ -1193,7 +1201,7 @@ class PlayerController private constructor(
                         } else {
                             line.romanized
                         },
-                        translated = if (allowTranslate) {
+                        translated = if (showTranslation) {
                             extra?.trans?.takeIf { it.isNotBlank() } ?: line.translated
                         } else {
                             null

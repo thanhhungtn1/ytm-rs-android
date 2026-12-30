@@ -124,6 +124,14 @@ class SessionStore(context: Context) {
     fun setLyricsTranslation(v: Boolean) = prefs.edit().putBoolean(KEY_LYRICS_TRANSLATION, v).apply()
     fun getLyricsTargetLanguage(): String = prefs.getString(KEY_LYRICS_TARGET, "en") ?: "en"
     fun setLyricsTargetLanguage(v: String) = prefs.edit().putString(KEY_LYRICS_TARGET, v).apply()
+    fun getLyricsFallbackLanguage(): String? =
+        prefs.getString(KEY_LYRICS_FALLBACK, null)?.trim()?.takeIf { it.isNotEmpty() }
+    fun setLyricsFallbackLanguage(v: String?) {
+        val clean = v?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit().apply {
+            if (clean == null) remove(KEY_LYRICS_FALLBACK) else putString(KEY_LYRICS_FALLBACK, clean)
+        }.apply()
+    }
     fun getLyricsOffsetMs(): Int = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
     fun getLyricsWordTrimMs(): Int = prefs.getInt(KEY_LYRICS_WORD_TRIM_MS, 0)
     fun getLyricsLineTrimMs(): Int = prefs.getInt(KEY_LYRICS_LINE_TRIM_MS, 0)
@@ -466,6 +474,7 @@ class SessionStore(context: Context) {
         const val KEY_LYRICS_ROMANIZATION = "lyric_romanization"
         const val KEY_LYRICS_TRANSLATION = "lyric_translation"
         const val KEY_LYRICS_TARGET = "lyric_lang"
+        const val KEY_LYRICS_FALLBACK = "lyric_fallback_lang"
         const val KEY_LYRICS_OFFSET_MS = "lyric_offset_ms"
         const val KEY_LYRICS_WORD_TRIM_MS = "lyric_word_trim_ms"
         const val KEY_LYRICS_LINE_TRIM_MS = "lyric_line_trim_ms"
@@ -498,6 +507,7 @@ class SessionStore(context: Context) {
                 "iw" -> "he"
                 "in" -> "id"
                 "ji" -> "yi"
+                "tl" -> "fil"
                 else -> base
             }
         }
@@ -509,6 +519,31 @@ class SessionStore(context: Context) {
             val base = normalizeLangBase(lyricsLang) ?: return true
             return skipLanguages.none { normalizeLangBase(it) == base }
         }
+
+        /** Main translation language, or the fallback when lyrics are already in the main one. */
+        fun lyricsTargetLanguage(language: String?, target: String, fallback: String?): String {
+            val source = normalizeLangBase(language) ?: return target
+            val main = normalizeLangBase(target) ?: return target
+            val fb = normalizeLangBase(fallback)
+            return if (fb != null && source == main && fb != main) fallback!! else target
+        }
+
+        /**
+         * The other of the two languages, used when the source omitted or misreported its
+         * language and detected lyrics turn out to already be in the effective target.
+         */
+        fun lyricsFallbackFor(language: String?, target: String, fallback: String?): String? {
+            val effective = lyricsTargetLanguage(language, target, fallback)
+            val fb = fallback?.takeIf { normalizeLangBase(it) != null } ?: return null
+            return listOf(fb, target).firstOrNull { normalizeLangBase(it) != normalizeLangBase(effective) }
+        }
+
+        /** Translation stays hidden for a language in the skip list, even if detected late. */
+        fun lyricsTranslationVisible(
+            allowBySource: Boolean,
+            detectedLang: String?,
+            skipLanguages: Set<String>,
+        ): Boolean = allowBySource && shouldTranslateLyrics(detectedLang, skipLanguages)
         const val KEY_RESUME_SNAPSHOT = "resume_snapshot"
         const val KEY_CHANNEL_PAGE_ID = "channel_page_id"
         const val KEY_RECENT_SEARCHES = "recent_searches"

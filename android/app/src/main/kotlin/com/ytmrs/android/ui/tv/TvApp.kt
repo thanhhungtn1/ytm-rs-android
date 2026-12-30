@@ -3360,6 +3360,13 @@ private fun TvSettingsBody(
             accent = accent,
             onSelect = vm::setLyricsTargetLanguage,
         )
+        TvPickerRow(
+            title = "Fallback translation language",
+            options = listOf("" to "None") + ui.contentLanguageOptions.map { it.code to it.label },
+            selectedKey = ui.lyricsFallbackLanguage ?: "",
+            accent = accent,
+            onSelect = { code -> vm.setLyricsFallbackLanguage(code.ifEmpty { null }) },
+        )
         if (ui.contentLanguageOptions.isNotEmpty()) {
             Text("Skip translation for", style = MaterialTheme.typography.titleSmall, color = YtmTokens.TextDim)
             val langOptions = remember(ui.contentLanguageOptions) {
@@ -3404,10 +3411,18 @@ private fun TvSettingsBody(
         TvStepperRow("Word-synced trim", tvOffsetLabel(ui.lyricsWordTrimMs), accent, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs - 100, ui.lyricsLineTrimMs) }, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs + 100, ui.lyricsLineTrimMs) })
         TvStepperRow("Line-synced trim", tvOffsetLabel(ui.lyricsLineTrimMs), accent, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs - 100) }, { vm.setLyricsOffsets(ui.lyricsOffsetMs, ui.lyricsWordTrimMs, ui.lyricsLineTrimMs + 100) })
         Text("Lyrics sources", style = MaterialTheme.typography.titleMedium, color = YtmTokens.Text)
+        if (ui.lyricsProxyUnavailable) {
+            Text(
+                "Better Lyrics, BiniLyrics, QQ Music (Portato) and KuGou (Legato) need a lyrics proxy key. The other sources work here too.",
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextFaint,
+            )
+        }
         for ((key, label) in listOf(
             "bLyrics-richsynced" to "Better Lyrics (rich)", "unison-richsynced" to "Unison (rich)",
             "binimum-richsynced" to "BiniLyrics (rich)", "unison-wordsynced" to "Unison (word)",
             "portato-richsynced" to "QQ Music (Portato)", "netease-wordsynced" to "NetEase (word)",
+            "lrclib-wordsynced" to "LRCLib (word)",
             "bLyrics-synced" to "Better Lyrics (synced)", "unison-synced" to "Unison (synced)",
             "binimum-synced" to "BiniLyrics (synced)", "lrclib-synced" to "LRCLib (synced)",
             "legato-synced" to "KuGou (Legato)", "netease-synced" to "NetEase (synced)",

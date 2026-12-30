@@ -6,6 +6,7 @@ use std::time::Duration;
 pub const CONNECT: Duration = Duration::from_secs(10);
 
 static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+static HTTP_NO_REDIRECTS: OnceLock<reqwest::Client> = OnceLock::new();
 /// The proxy URL chosen at startup (Settings › Proxy on Android), set once before the
 /// first client is built; `None` is a direct connection. Restarting applies a change.
 static PROXY_URL: OnceLock<Option<String>> = OnceLock::new();
@@ -109,6 +110,26 @@ pub fn http() -> reqwest::Client {
         builder.build().expect("rustls reqwest client")
     })
     .clone()
+}
+
+/// A client that never follows redirects, for the hosted lyrics proxy: the access key is
+/// for its own address alone, so it must not be forwarded to wherever a redirect points.
+pub fn http_no_redirects() -> reqwest::Client {
+    HTTP_NO_REDIRECTS
+        .get_or_init(|| {
+            let mut builder = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none());
+            if let Some(url) = proxy_url() {
+                match reqwest::Proxy::all(url) {
+                    Ok(proxy) => builder = builder.proxy(proxy),
+                    Err(e) => log::warn!("proxy {url} not usable, connecting directly: {e:#}"),
+                }
+            }
+            builder.build().expect("rustls reqwest client")
+        })
+        .clone()
 }
 
 #[cfg(test)]

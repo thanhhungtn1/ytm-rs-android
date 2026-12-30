@@ -208,6 +208,7 @@ import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.RecognizeState
 import com.ytmrs.android.ui.isCurrentSong
 import com.ytmrs.android.core.compactCount
+import com.ytmrs.android.core.formatUploadDate
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.ui.theme.accentButtonColors
 import com.ytmrs.android.ui.theme.accentContentColor
@@ -1452,11 +1453,17 @@ fun SongCreditsDialog(
     val playback by vm.player.state.collectAsStateWithLifecycle()
     var credits by remember(track.id) { mutableStateOf<List<uniffi.ytm_android_ffi.FfiCredit>?>(null) }
     var failed by remember(track.id) { mutableStateOf(false) }
+    var uploadDate by remember(track.id) { mutableStateOf<Long?>(null) }
+    var plays by remember(track.id) { mutableStateOf<ULong?>(null) }
     LaunchedEffect(track.id) {
         vm.repository.fetchSongCredits(track.id).fold(
             onSuccess = { credits = it },
             onFailure = { failed = true },
         )
+    }
+    LaunchedEffect(track.id) {
+        vm.repository.fetchUploadDate(track.id).onSuccess { uploadDate = it }
+        vm.repository.fetchSongPlays(track).onSuccess { plays = it }
     }
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -1498,6 +1505,26 @@ fun SongCreditsDialog(
                             color = YtmTokens.Text,
                         )
                     }
+                }
+            }
+            plays?.let { count ->
+                Column {
+                    Text("Plays", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+                    Text(
+                        "${compactCount(count, uiState.contentLanguage)} plays",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = YtmTokens.Text,
+                    )
+                }
+            }
+            uploadDate?.let { day ->
+                Column {
+                    Text("Upload date", style = MaterialTheme.typography.labelMedium, color = YtmTokens.TextFaint)
+                    Text(
+                        formatUploadDate(day),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = YtmTokens.Text,
+                    )
                 }
             }
             when {

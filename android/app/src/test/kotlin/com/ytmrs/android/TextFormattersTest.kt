@@ -3,6 +3,7 @@ package com.ytmrs.android
 import com.ytmrs.android.auth.SessionStore
 import com.ytmrs.android.core.CreditPart
 import com.ytmrs.android.core.compactCount
+import com.ytmrs.android.core.formatUploadDate
 import com.ytmrs.android.core.splitCredit
 import com.ytmrs.android.ui.components.formatDurationMs
 import com.ytmrs.android.ui.components.formatDurationSeconds
@@ -177,6 +178,7 @@ class TextFormattersTest {
         assertEquals("he", SessionStore.normalizeLangBase("iw-IL"))
         assertEquals("id", SessionStore.normalizeLangBase("IN_ID"))
         assertEquals("zh", SessionStore.normalizeLangBase("zh-Hant-TW"))
+        assertEquals("fil", SessionStore.normalizeLangBase("tl-PH"))
 
         val skip = setOf("en", "he", "zh")
         assertTrue(SessionStore.shouldTranslateLyrics(null, skip))
@@ -184,5 +186,41 @@ class TextFormattersTest {
         assertFalse(SessionStore.shouldTranslateLyrics("iw-IL", skip))
         assertFalse(SessionStore.shouldTranslateLyrics("zh-Hans", skip))
         assertTrue(SessionStore.shouldTranslateLyrics("ja", skip))
+    }
+
+    @Test
+    fun lyricsTargetAndFallback_swapWhenLyricsAreAlreadyInTheMainLanguage() {
+        assertEquals("en", SessionStore.lyricsTargetLanguage("ja", "en", null))
+        assertEquals("en", SessionStore.lyricsTargetLanguage("en-US", "en", null))
+        assertEquals("en", SessionStore.lyricsTargetLanguage(null, "en", null))
+        assertEquals(null, SessionStore.lyricsFallbackFor("ja", "en", null))
+        // Picked Turkish as fallback: English lyrics get Turkish, Turkish lyrics get English.
+        assertEquals("tr", SessionStore.lyricsTargetLanguage("en", "en", "tr"))
+        assertEquals("en", SessionStore.lyricsFallbackFor("en-US", "en", "tr"))
+        assertEquals("tr", SessionStore.lyricsFallbackFor("ja", "en", "tr"))
+        assertEquals("en", SessionStore.lyricsTargetLanguage("tr-TR", "en", "tr"))
+        assertEquals("tr", SessionStore.lyricsFallbackFor("tr-TR", "en", "tr"))
+        // Same base language between main and fallback keeps the main target.
+        assertEquals("en", SessionStore.lyricsTargetLanguage("tr", "en", "en-US"))
+        assertEquals(null, SessionStore.lyricsFallbackFor("tr", "en", "en-US"))
+        // Legacy / Google aliases still compare by base language.
+        assertEquals("en", SessionStore.lyricsTargetLanguage("tl", "fil", "en"))
+        assertEquals("fil", SessionStore.lyricsTargetLanguage("en", "fil", "tl"))
+    }
+
+    @Test
+    fun detectedLyricsLanguage_isHiddenWhenSkipped() {
+        val skip = setOf("de")
+        assertTrue(SessionStore.lyricsTranslationVisible(true, "fr", skip))
+        assertTrue(SessionStore.lyricsTranslationVisible(true, null, skip))
+        assertFalse(SessionStore.lyricsTranslationVisible(true, "de-DE", skip))
+        assertFalse(SessionStore.lyricsTranslationVisible(false, "fr", skip))
+        assertTrue(SessionStore.lyricsTranslationVisible(true, "de", emptySet()))
+    }
+
+    @Test
+    fun uploadDate_isFormattedLikeDesktop() {
+        assertEquals("Jan 1, 1970", formatUploadDate(0L))
+        assertEquals("Oct 24, 2009", formatUploadDate(java.time.LocalDate.of(2009, 10, 24).toEpochDay()))
     }
 }

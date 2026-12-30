@@ -82,6 +82,11 @@ jobs:
       # platform 26 (minSdk), then an unstripped host build for UniFFI
       # metadata extraction, because the release-profile .so is stripped.
       - name: Build the Rust core and Kotlin bindings
+        env:
+          # Optional: gives this build access to the hosted lyrics proxy. Without it, the
+          # other lyrics sources still work and Settings explains why Better Lyrics is off.
+          LYRICS_PROXY_KEY: ${{ secrets.LYRICS_PROXY_KEY_ANDROID }}
+          YTM_RELEASE_BUILD: '1'
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
             -o android/app/src/main/jniLibs --platform 26 \

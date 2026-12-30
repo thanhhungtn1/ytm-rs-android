@@ -155,7 +155,9 @@ data class UiState(
     val lyricsRomanizedOnly: Boolean = false,
     val lyricsTranslation: Boolean = true,
     val lyricsTargetLanguage: String = "en",
+    val lyricsFallbackLanguage: String? = null,
     val lyricsSkipLanguages: Set<String> = emptySet(),
+    val lyricsProxyUnavailable: Boolean = false,
     val lyricsOffsetMs: Int = 0,
     val lyricsWordTrimMs: Int = 0,
     val lyricsLineTrimMs: Int = 0,
@@ -290,7 +292,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lyricsRomanizedOnly = repository.sessionStore.getLyricsRomanizedOnly(),
             lyricsTranslation = repository.sessionStore.getLyricsTranslation(),
             lyricsTargetLanguage = repository.sessionStore.getLyricsTargetLanguage(),
+            lyricsFallbackLanguage = repository.sessionStore.getLyricsFallbackLanguage(),
             lyricsSkipLanguages = repository.sessionStore.getLyricsSkipLanguages(),
+            lyricsProxyUnavailable = repository.lyricsProxyUnavailable(),
             lyricsOffsetMs = repository.sessionStore.getLyricsOffsetMs(),
             lyricsWordTrimMs = repository.sessionStore.getLyricsWordTrimMs(),
             lyricsLineTrimMs = repository.sessionStore.getLyricsLineTrimMs(),
@@ -1037,6 +1041,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricsTargetLanguage(code: String) {
         repository.sessionStore.setLyricsTargetLanguage(code)
         _ui.update { it.copy(lyricsTargetLanguage = code) }
+        player.refreshLyricsExtrasForCurrentTrack()
+    }
+
+    fun setLyricsFallbackLanguage(code: String?) {
+        repository.sessionStore.setLyricsFallbackLanguage(code)
+        _ui.update { it.copy(lyricsFallbackLanguage = code?.trim()?.takeIf { v -> v.isNotEmpty() }) }
         player.refreshLyricsExtrasForCurrentTrack()
     }
 

@@ -21,7 +21,7 @@ import uniffi.ytm_android_ffi.FfiCard
 import uniffi.ytm_android_ffi.FfiChannel
 import uniffi.ytm_android_ffi.FfiCollaboration
 import uniffi.ytm_android_ffi.FfiCredit
-import uniffi.ytm_android_ffi.FfiLyricsExtraLine
+import uniffi.ytm_android_ffi.FfiLyricsExtras
 import uniffi.ytm_android_ffi.FfiLyricsResult
 import uniffi.ytm_android_ffi.FfiLyricsSourceResult
 import uniffi.ytm_android_ffi.FfiReleasePage
@@ -472,13 +472,24 @@ class YtmRepository private constructor(context: Context) {
         lines: List<String>,
         lang: String?,
         target: String,
+        fallbackTarget: String? = null,
         roman: Boolean = false,
         translate: Boolean = true,
-    ): Result<List<FfiLyricsExtraLine>> =
-        ioRun { uniffi.ytm_android_ffi.fetchLyricsExtras(cacheKey, lines, lang, target, roman, translate) }
+        detect: Boolean = false,
+    ): Result<FfiLyricsExtras> =
+        ioRun { uniffi.ytm_android_ffi.fetchLyricsExtras(cacheKey, lines, lang, target, fallbackTarget, roman, translate, detect) }
 
     suspend fun fetchPublicLikeCount(videoId: String): Result<ULong?> =
         ioRun { uniffi.ytm_android_ffi.fetchPublicLikeCount(videoId) }
+
+    suspend fun fetchUploadDate(videoId: String): Result<Long?> =
+        ioRun { uniffi.ytm_android_ffi.fetchUploadDate(videoId) }
+
+    suspend fun fetchSongPlays(track: FfiTrack): Result<ULong?> =
+        ioRun { uniffi.ytm_android_ffi.fetchSongPlays(track) }
+
+    fun lyricsProxyUnavailable(): Boolean =
+        runCatching { uniffi.ytm_android_ffi.lyricsProxyUnavailable() }.getOrDefault(false)
 
     suspend fun fetchPlaylistSuggestions(token: String, refresh: Boolean): Result<FfiSuggestedSongs> =
         ioRun { uniffi.ytm_android_ffi.fetchPlaylistSuggestions(token, refresh) }
