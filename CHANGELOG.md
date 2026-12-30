@@ -10,6 +10,44 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.5.0 (2026-12-31, tag android-v0.5.0)
+
+Feature release synced with [upstream ytm-rs](https://github.com/grapedjuice/ytm-rs) through `v0.5.2` (`fefcf5b`), with the first mobile ports of the new lyrics, translation, sign-in, and Song info work, plus a download-service crash fix.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.5.0.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.5.0.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.5.0
+
+- **LRCLib word-timed lyrics:** LRCLib's word-timed lyrics are available as a
+  selectable `LRCLib (word)` source and light up word by word in karaoke view.
+- **LRC fixes:** a line written once with several timestamps is sung each time,
+  out-of-order timestamps no longer shorten a line, and `[mm:ss]` stamps without
+  hundredths are read.
+- **Translation improvements:** lyrics already in the main translation language
+  can use a separate **Fallback translation language**, and languages excluded
+  from translation stay untranslated even when the source does not report its
+  language, using the language detected while translating.
+- **Lyrics proxy handling:** hosted Better Lyrics access is restricted to builds
+  with a `LYRICS_PROXY_KEY`; builds without one show a note in Settings and fall
+  back to the other lyrics sources. The Android release workflow can read the
+  optional `LYRICS_PROXY_KEY_ANDROID` secret.
+- **Sign-in reliability:** a fresh sign-in cookie is accepted when YouTube's
+  results page omits its old signed-in marker, by checking YouTube Music's
+  account menu.
+- **Song info:** shows the song's **Plays** count and **Upload date** when
+  YouTube Music provides them.
+- **Download crash fix:** downloads now start their foreground service with
+  the required `dataSync` type, permission, notification channel, and small
+  icon, fixing a crash on Android 14+ devices.
+
 ## 0.4.1 (2026-12-28, tag android-v0.4.1)
 
 Hotfix for two phone player regressions in 0.4.0.
