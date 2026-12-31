@@ -216,27 +216,27 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
   the mode: null = Auto (default), any preset tag = pinned language.
   - System engine: launch `voiceSearchIntent` with the saved tag as today (null = device
     default / Android 14+ system detection).
-  - On-device engine: `MainViewModel.startVoiceSearch()`:
+  - On-device engine: the Activity first requests `RECORD_AUDIO` if not granted (the existing
+    permission launcher remembers whether the pending action is Recognize song or voice
+    search), then calls `MainViewModel.startVoiceSearch()`:
     1. Ensure prerequisites: Auto → VAD + `tinylid`; explicit → that language's pack + VAD. If
        any are missing, post a download prompt listing items/size; Cancel stops. Confirm
        downloads with progress, cancel, and retry, then continue. The first Auto use therefore
        asks for ~6 MB; language packs are only fetched after a language is spoken or pinned.
-    2. Request `RECORD_AUDIO` if not granted (the existing permission launcher remembers
-       whether the pending action is Recognize song or voice search).
-    3. Show the listening dialog (level meter, Stop), pausing playback if it was playing. On
+    2. Show the listening dialog (level meter, Stop), pausing playback if it was playing. On
        listening start, preload `tinylid` + VAD for Auto (or the pinned pack + VAD) on
        `Dispatchers.IO` so load overlaps the speech.
-    4. When capture ends: no speech → toast "Didn't catch that" (new string), no search, resume
+    3. When capture ends: no speech → toast "Didn't catch that" (new string), no search, resume
        playback if this flow paused it, return to idle. Otherwise:
-       - Pinned language: go to step 5 with its pack and language code.
+       - Pinned language: go to step 4 with its pack and language code.
        - Auto: show a brief identifying/transcribing state and call `detect_voice_language` with
          the seven app codes. `None` → "Didn't catch that", resume, no search. A detected code
-         whose pack is installed → step 5. A detected code whose pack is missing → show a
+         whose pack is installed → step 4. A detected code whose pack is missing → show a
          prompt naming the detected language and its download size (for example "Japanese —
          download 39 MB"); Cancel discards the clip, resumes playback, and returns to idle;
-         Confirm downloads the pack (progress/cancel/retry) while the clip (≤ 8 s PCM16, ≤ 256
-         KB) stays in memory, then continues to step 5.
-    5. Call `transcribe_voice_query` with the clip, sample rate, pack, VAD, language code, and
+         Confirm downloads the pack (progress/cancel/retry) while the clip (≤ 8 s PCM16, at
+         most 768 KB at 48 kHz) stays in memory, then continues to step 4.
+    4. Call `transcribe_voice_query` with the clip, sample rate, pack, VAD, language code, and
        beam. Return to idle (resuming paused playback) before calling `onSpokenQuery(text)`;
        empty text uses the same "didn't catch that" toast. Errors show a short toast/dialog and
        leave search alone.
