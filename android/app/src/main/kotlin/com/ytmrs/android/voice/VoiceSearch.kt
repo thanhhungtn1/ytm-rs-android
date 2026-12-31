@@ -100,7 +100,11 @@ fun voiceSearchIntent(
         }
     }
 
-/** Head units and AOSP TV boxes often ship without a recognizer; the mic is hidden there. */
+/** On-device recognition is the fallback without a system recognizer, or when explicitly enabled. */
+fun shouldUseOnDeviceVoiceSearch(onDeviceSetting: Boolean, systemRecognizerAvailable: Boolean): Boolean =
+    onDeviceSetting || !systemRecognizerAvailable
+
+/** Head units and AOSP TV boxes often ship without a recognizer. */
 fun isVoiceSearchAvailable(context: Context): Boolean =
     SpeechRecognizer.isRecognitionAvailable(context) ||
         voiceSearchIntent("").resolveActivity(context.packageManager) != null

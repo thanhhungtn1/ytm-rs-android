@@ -39,6 +39,9 @@ class VoiceModelStore(
         return target.isFile && target.length() > 0
     }
 
+    fun isInstalled(id: String): Boolean =
+        VOICE_MODEL_CATALOG.any { it.id == id && isInstalled(it) }
+
     fun installedFiles(): List<VoiceModelFile> = VOICE_MODEL_CATALOG.filter(::isInstalled)
 
     fun installedBytes(): Long = installedFiles().sumOf { fileFor(it).length() }

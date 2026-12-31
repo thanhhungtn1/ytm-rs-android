@@ -4,6 +4,7 @@ import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
 import com.ytmrs.android.voice.firstSpokenQuery
 import com.ytmrs.android.voice.initialVoiceLanguagePickerIndex
 import com.ytmrs.android.voice.resolveVoiceIntentConfig
+import com.ytmrs.android.voice.shouldUseOnDeviceVoiceSearch
 import com.ytmrs.android.voice.voiceLanguagePickerOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,5 +90,20 @@ class VoiceSearchLogicTest {
         val config = resolveVoiceIntentConfig(selectedLanguageTag = "  ", sdkInt = 34)
         assertNull(config.languageTag)
         assertTrue(config.enableLanguageDetection)
+    }
+
+    @Test
+    fun onDeviceUsedWhenEnabledEvenWithSystemRecognizer() {
+        assertTrue(shouldUseOnDeviceVoiceSearch(onDeviceSetting = true, systemRecognizerAvailable = true))
+    }
+
+    @Test
+    fun onDeviceUsedWhenThereIsNoSystemRecognizer() {
+        assertTrue(shouldUseOnDeviceVoiceSearch(onDeviceSetting = false, systemRecognizerAvailable = false))
+    }
+
+    @Test
+    fun systemRecognizerStaysDefaultWhenAvailableAndSwitchOff() {
+        assertFalse(shouldUseOnDeviceVoiceSearch(onDeviceSetting = false, systemRecognizerAvailable = true))
     }
 }

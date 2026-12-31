@@ -1,11 +1,14 @@
 package com.ytmrs.android.ui
 
 import android.app.Application
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytmrs.android.R
+import com.ytmrs.android.auth.proxyForRequest
 import com.ytmrs.android.core.YtmRepository
 import com.ytmrs.android.history.ListeningHistoryStore
 import com.ytmrs.android.history.ListeningHistorySummary
@@ -17,7 +20,21 @@ import com.ytmrs.android.updater.AppUpdater
 import com.ytmrs.android.updater.UpdateState
 import com.ytmrs.android.voice.RecognizeCaptureUnavailableException
 import com.ytmrs.android.voice.RecognizeSongCapture
+import com.ytmrs.android.voice.VOICE_AUTO_CANDIDATES
+import com.ytmrs.android.voice.VOICE_LID_FILE
+import com.ytmrs.android.voice.VOICE_VAD_FILE
+import com.ytmrs.android.voice.VoiceCaptureUnavailableException
+import com.ytmrs.android.voice.VoiceModelFile
+import com.ytmrs.android.voice.VoiceModelStore
+import com.ytmrs.android.voice.VoiceQueryCapture
+import com.ytmrs.android.voice.isVoiceSearchAvailable
+import com.ytmrs.android.voice.missingFilesForDetectionSetup
+import com.ytmrs.android.voice.missingFilesForLanguage
+import com.ytmrs.android.voice.missingFilesForPinnedLanguage
+import com.ytmrs.android.voice.voiceSpecForLanguage
+import com.ytmrs.android.voice.voiceSpecForPreset
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -52,6 +69,9 @@ import uniffi.ytm_android_ffi.FfiSearchSuggestions
 import uniffi.ytm_android_ffi.FfiShelf
 import uniffi.ytm_android_ffi.FfiTargetKind
 import uniffi.ytm_android_ffi.FfiTrack
+import java.io.File
+
+private const val VOICE_LOG_TAG = "VoiceSearch"
 
 sealed interface AppRoute {
     data object Home : AppRoute
@@ -108,6 +128,10 @@ data class UiState(
     val contentLanguageOptions: List<FfiContentLanguage> = emptyList(),
     val contentCountryOptions: List<FfiContentCountry> = emptyList(),
     val voiceSearchLanguage: String? = null,
+    val systemVoiceSearchAvailable: Boolean = false,
+    val onDeviceVoiceSearch: Boolean = false,
+    val voiceModelsBytes: Long = 0L,
+    val voiceQuery: VoiceQueryState = VoiceQueryState.Hidden,
     val voiceLanguagePickerOpen: Boolean = false,
     val actionTrack: FfiTrack? = null,
     /** The playlist this track menu was opened from (id + its setVideoId), for remove/move. */
@@ -257,6 +281,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             contentLanguageOptions = repository.contentLanguageOptions,
             contentCountryOptions = repository.contentCountryOptions,
             voiceSearchLanguage = repository.sessionStore.getVoiceSearchLanguage(),
+            systemVoiceSearchAvailable = isVoiceSearchAvailable(application),
+            onDeviceVoiceSearch = repository.sessionStore.getOnDeviceVoiceSearch(),
             coreInfo = repository.coreInfo,
             autoplay = repository.sessionStore.getAutoplay(),
             smartShuffle = repository.sessionStore.getSmartShuffle(),
@@ -331,12 +357,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var recognizeJob: Job? = null
     private var toastClearJob: Job? = null
     private var pendingToastAction: (() -> Unit)? = null
+    private var voiceJob: Job? = null
+    private var voiceConfirm: CompletableDeferred<Boolean>? = null
+    private var voiceGeneration = 0
+    @Volatile private var voiceStopRequested = false
+    private val voiceStore = VoiceModelStore(
+        File(application.filesDir, "voice-models"),
+        proxy = { proxyForRequest(application, repository.sessionStore) },
+        userAgent = "ytm-rs-android/${updater.currentVersion}",
+    )
 
     /** Playlists made here lately, with when: YouTube Music's own list takes a few seconds
      *  to have one, so a library loaded meanwhile is shown with them (#974). */
     private val madePlaylists = mutableListOf<Pair<FfiCard, Long>>()
 
     init {
+        voiceStore.cleanPartials()
+        _ui.update { it.copy(voiceModelsBytes = voiceStore.installedBytes()) }
         viewModelScope.launch {
             val account = repository.ensureSessionRestored()
             if (account != null) {
@@ -435,6 +472,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (cur.nowPlayingOpen) {
             setNowPlayingOpen(false)
+            return true
+        }
+        if (cur.voiceQuery !is VoiceQueryState.Hidden) {
+            cancelVoiceQuery()
             return true
         }
         if (cur.voiceLanguagePickerOpen) {
@@ -1925,6 +1966,277 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(voiceSearchLanguage = normalized) }
     }
 
+    fun setOnDeviceVoiceSearch(enabled: Boolean) {
+        repository.sessionStore.setOnDeviceVoiceSearch(enabled)
+        _ui.update { it.copy(onDeviceVoiceSearch = enabled) }
+    }
+
+    fun deleteVoiceModels() {
+        cancelVoiceQuery()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { voiceStore.deleteAll() }
+            repository.releaseVoiceModels()
+            refreshVoiceModelsBytes()
+        }
+    }
+
+    fun confirmVoiceDownload() {
+        voiceConfirm?.complete(true)
+    }
+
+    fun stopVoiceListening() {
+        voiceStopRequested = true
+    }
+
+    fun cancelVoiceQuery() {
+        voiceGeneration++
+        voiceConfirm?.complete(false)
+        voiceConfirm = null
+        voiceJob?.cancel()
+        voiceJob = null
+        _ui.update { it.copy(voiceQuery = VoiceQueryState.Hidden) }
+    }
+
+    private fun refreshVoiceModelsBytes() {
+        _ui.update { it.copy(voiceModelsBytes = voiceStore.installedBytes()) }
+    }
+
+    private suspend fun ensureVoiceFiles(
+        generation: Int,
+        target: VoiceDownloadTarget,
+        files: List<VoiceModelFile>,
+    ): Boolean {
+        if (files.isEmpty()) return true
+        val total = files.sumOf { it.compressedBytes }
+        var first = true
+        while (true) {
+            val decision = CompletableDeferred<Boolean>()
+            voiceConfirm = decision
+            if (first && generation == voiceGeneration) {
+                _ui.update {
+                    it.copy(voiceQuery = VoiceQueryState.Download(target, totalBytes = total))
+                }
+            }
+            if (!decision.await() || generation != voiceGeneration) return false
+            first = false
+            _ui.update { state ->
+                if (generation == voiceGeneration) {
+                    state.copy(voiceQuery = VoiceQueryState.Download(target, totalBytes = total, downloadedBytes = 0))
+                } else {
+                    state
+                }
+            }
+            val result = voiceStore.ensure(files) { done, _ ->
+                if (generation == voiceGeneration) {
+                    _ui.update { state ->
+                        if (state.voiceQuery is VoiceQueryState.Download) {
+                            state.copy(
+                                voiceQuery = VoiceQueryState.Download(
+                                    target = target,
+                                    totalBytes = total,
+                                    downloadedBytes = done,
+                                ),
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
+            if (result.isSuccess) {
+                refreshVoiceModelsBytes()
+                return true
+            }
+            if (generation != voiceGeneration) return false
+            _ui.update { state ->
+                if (generation == voiceGeneration) {
+                    state.copy(
+                        voiceQuery = VoiceQueryState.Download(
+                            target = target,
+                            totalBytes = total,
+                            downloadedBytes = total,
+                            failed = true,
+                        ),
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    /** Listens, detects the language when none is pinned, and searches for what was said. */
+    fun startVoiceSearch() {
+        if (voiceJob?.isActive == true) return
+        dismissRecognize()
+        val generation = ++voiceGeneration
+        voiceStopRequested = false
+        voiceJob = viewModelScope.launch {
+            var pausedTrackId: String? = null
+            fun resumePlayback() {
+                val id = pausedTrackId ?: return
+                pausedTrackId = null
+                if (player.state.value.currentTrack?.id == id) {
+                    player.play()
+                }
+            }
+            fun updateState(transform: (VoiceQueryState) -> VoiceQueryState) {
+                if (generation == voiceGeneration) {
+                    _ui.update { it.copy(voiceQuery = transform(it.voiceQuery)) }
+                }
+            }
+            try {
+                val pinned = voiceSpecForPreset(_ui.value.voiceSearchLanguage)
+                if (pinned != null) {
+                    val missing = missingFilesForPinnedLanguage(pinned) { id -> voiceStore.isInstalled(id) }
+                    if (missing.isNotEmpty() && !ensureVoiceFiles(
+                            generation,
+                            VoiceDownloadTarget.LanguagePack(pinned.languageCode, pinned.languageLabel),
+                            missing,
+                        )
+                    ) {
+                        return@launch
+                    }
+                } else {
+                    val missing = missingFilesForDetectionSetup { id -> voiceStore.isInstalled(id) }
+                    if (missing.isNotEmpty() && !ensureVoiceFiles(generation, VoiceDownloadTarget.DetectionSetup, missing)) {
+                        return@launch
+                    }
+                }
+                if (generation != voiceGeneration) return@launch
+
+                val vad = voiceStore.fileFor(VOICE_VAD_FILE).absolutePath
+                val lid = voiceStore.fileFor(VOICE_LID_FILE).absolutePath
+                val pinnedPack = pinned?.let { voiceStore.fileFor(it.pack).absolutePath }
+
+                val current = player.state.value
+                val currentTrack = current.currentTrack
+                if (current.isPlaying && currentTrack != null) {
+                    pausedTrackId = currentTrack.id
+                    player.pause()
+                }
+                updateState { VoiceQueryState.Listening(0f, false) }
+                val preloadJob = launch(Dispatchers.IO) {
+                    try {
+                        val started = SystemClock.elapsedRealtime()
+                        if (pinnedPack != null) repository.preloadVoiceModel(pinnedPack, vad)
+                        else repository.preloadVoiceLanguageId(lid, vad)
+                        Log.i(VOICE_LOG_TAG, "preload ${SystemClock.elapsedRealtime() - started}ms")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.i(VOICE_LOG_TAG, "preload failed: ${e.message}")
+                    }
+                }
+                val clip = VoiceQueryCapture.record(
+                    shouldStop = { voiceStopRequested },
+                    onLevel = { level, hearing ->
+                        if (generation == voiceGeneration) {
+                            _ui.update { state ->
+                                if (state.voiceQuery is VoiceQueryState.Listening) {
+                                    state.copy(voiceQuery = VoiceQueryState.Listening(level, hearing))
+                                } else {
+                                    state
+                                }
+                            }
+                        }
+                    },
+                )
+                preloadJob.join()
+                if (generation != voiceGeneration) return@launch
+                if (!clip.heard) {
+                    showToast(getString(R.string.voice_search_nothing_heard))
+                    return@launch
+                }
+
+                val code: String
+                val label: String?
+                val packFile: VoiceModelFile
+                if (pinned != null) {
+                    code = pinned.languageCode
+                    label = pinned.languageLabel
+                    packFile = pinned.pack
+                } else {
+                    updateState { VoiceQueryState.Transcribing(null) }
+                    val started = SystemClock.elapsedRealtime()
+                    val guess = repository.detectVoiceLanguage(
+                        clip.pcm,
+                        clip.sampleRate,
+                        lid,
+                        vad,
+                        VOICE_AUTO_CANDIDATES,
+                    ).getOrElse {
+                        showToast(getString(R.string.voice_search_failed))
+                        return@launch
+                    }
+                    if (guess == null) {
+                        showToast(getString(R.string.voice_search_nothing_heard))
+                        return@launch
+                    }
+                    Log.i(
+                        VOICE_LOG_TAG,
+                        "detect ${SystemClock.elapsedRealtime() - started}ms ${guess.languageCode} ${guess.probability}",
+                    )
+                    val spec = voiceSpecForLanguage(guess.languageCode)
+                    if (spec == null) {
+                        showToast(getString(R.string.voice_search_failed))
+                        return@launch
+                    }
+                    if (!voiceStore.isInstalled(spec.pack)) {
+                        val missing = missingFilesForLanguage(spec.languageCode) { id -> voiceStore.isInstalled(id) }
+                        if (!ensureVoiceFiles(
+                                generation,
+                                VoiceDownloadTarget.LanguagePack(spec.languageCode, spec.languageLabel),
+                                missing,
+                            )
+                        ) {
+                            return@launch
+                        }
+                    }
+                    code = spec.languageCode
+                    label = spec.languageLabel
+                    packFile = spec.pack
+                }
+                updateState { VoiceQueryState.Transcribing(label) }
+                val started = SystemClock.elapsedRealtime()
+                val text = repository.transcribeVoiceQuery(
+                    pcm = clip.pcm,
+                    sampleRate = clip.sampleRate,
+                    packPath = voiceStore.fileFor(packFile).absolutePath,
+                    vadPath = vad,
+                    languageCode = code,
+                    beam = 4,
+                ).getOrElse { err ->
+                    showToast(err.localizedMessage ?: getString(R.string.voice_search_failed))
+                    return@launch
+                }
+                Log.i(VOICE_LOG_TAG, "transcribe ${SystemClock.elapsedRealtime() - started}ms ${text.length} chars")
+                val query = text.trim()
+                if (query.isEmpty()) {
+                    showToast(getString(R.string.voice_search_nothing_heard))
+                    return@launch
+                }
+                if (generation == voiceGeneration) {
+                    _ui.update { it.copy(voiceQuery = VoiceQueryState.Hidden) }
+                    resumePlayback()
+                    onSpokenQuery(query)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VoiceCaptureUnavailableException) {
+                showToast(getString(R.string.voice_search_mic_unavailable))
+            } catch (e: Exception) {
+                showToast(e.localizedMessage ?: getString(R.string.voice_search_failed))
+            } finally {
+                resumePlayback()
+                voiceConfirm = null
+                if (generation == voiceGeneration) {
+                    _ui.update { it.copy(voiceQuery = VoiceQueryState.Hidden) }
+                }
+            }
+        }
+    }
+
     fun showVoiceLanguagePicker() {
         _ui.update { if (it.voiceLanguagePickerOpen) it else it.copy(voiceLanguagePickerOpen = true) }
     }
@@ -1987,6 +2299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Records a clip from the microphone and asks Shazam, then YouTube Music. */
     fun recognizeSong() {
+        cancelVoiceQuery()
         if (recognizeJob?.isActive == true) return
         _ui.update { it.copy(recognize = RecognizeState.Listening(level = 0f, hearing = false)) }
         recognizeJob = viewModelScope.launch {
@@ -2165,6 +2478,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        voiceJob?.cancel()
         recognizeJob?.cancel()
         super.onCleared()
     }

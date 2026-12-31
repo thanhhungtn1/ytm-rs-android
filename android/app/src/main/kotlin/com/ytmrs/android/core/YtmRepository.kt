@@ -42,6 +42,7 @@ import uniffi.ytm_android_ffi.FfiSearchSuggestions
 import uniffi.ytm_android_ffi.FfiShelf
 import uniffi.ytm_android_ffi.FfiSongRating
 import uniffi.ytm_android_ffi.FfiTrack
+import uniffi.ytm_android_ffi.VoiceLanguageGuess
 import uniffi.ytm_android_ffi.contentCountries
 import uniffi.ytm_android_ffi.contentLanguages
 import uniffi.ytm_android_ffi.corePing
@@ -186,6 +187,60 @@ class YtmRepository private constructor(context: Context) {
 
     suspend fun recognizeSong(pcm: ByteArray, sampleRate: Int): Result<FfiRecognizedSong> =
         ioRun { uniffi.ytm_android_ffi.recognizeSong(pcm, sampleRate.toUInt()) }
+
+    suspend fun preloadVoiceModel(packPath: String, vadPath: String) {
+        withContext(Dispatchers.IO) {
+            runCatching { uniffi.ytm_android_ffi.preloadVoiceModel(packPath, vadPath) }
+        }
+    }
+
+    suspend fun preloadVoiceLanguageId(lidPath: String, vadPath: String) {
+        withContext(Dispatchers.IO) {
+            runCatching { uniffi.ytm_android_ffi.preloadVoiceLanguageId(lidPath, vadPath) }
+        }
+    }
+
+    suspend fun detectVoiceLanguage(
+        pcm: ByteArray,
+        sampleRate: Int,
+        lidPath: String,
+        vadPath: String,
+        candidates: List<String>,
+    ): Result<VoiceLanguageGuess?> =
+        ioRun {
+            uniffi.ytm_android_ffi.detectVoiceLanguage(
+                pcm,
+                sampleRate.toUInt(),
+                lidPath,
+                vadPath,
+                candidates,
+            )
+        }
+
+    suspend fun transcribeVoiceQuery(
+        pcm: ByteArray,
+        sampleRate: Int,
+        packPath: String,
+        vadPath: String,
+        languageCode: String,
+        beam: Int = 4,
+    ): Result<String> =
+        ioRun {
+            uniffi.ytm_android_ffi.transcribeVoiceQuery(
+                pcm,
+                sampleRate.toUInt(),
+                packPath,
+                vadPath,
+                languageCode,
+                beam.toUInt(),
+            )
+        }
+
+    suspend fun releaseVoiceModels() {
+        withContext(Dispatchers.IO) {
+            runCatching { uniffi.ytm_android_ffi.releaseVoiceModels() }
+        }
+    }
 
     suspend fun suggestions(query: String): Result<FfiSearchSuggestions> =
         ioRun { searchSuggestions(query) }

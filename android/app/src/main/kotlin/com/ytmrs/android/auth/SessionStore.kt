@@ -388,6 +388,12 @@ class SessionStore(context: Context) {
         }.apply()
     }
 
+    fun getOnDeviceVoiceSearch(): Boolean = prefs.getBoolean(KEY_ON_DEVICE_VOICE_SEARCH, false)
+
+    fun setOnDeviceVoiceSearch(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ON_DEVICE_VOICE_SEARCH, enabled).apply()
+    }
+
     fun getRecentSearches(): List<String> {
         val raw = prefs.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
         return try {
@@ -440,6 +446,7 @@ class SessionStore(context: Context) {
         const val KEY_CONTENT_LANGUAGE = "content_language"
         const val KEY_CONTENT_COUNTRY = "content_country"
         const val KEY_VOICE_SEARCH_LANGUAGE = "voice_search_language"
+        const val KEY_ON_DEVICE_VOICE_SEARCH = "on_device_voice_search"
         const val KEY_LYRICS_FONT = "lyrics_font"
         const val KEY_AUTOPLAY = "autoplay"
         const val KEY_SMART_SHUFFLE = "smart_shuffle"
