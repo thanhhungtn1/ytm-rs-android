@@ -1,6 +1,7 @@
 package com.ytmrs.android.ui.tv
 
 import android.app.Activity
+import android.text.format.Formatter
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -3458,6 +3459,63 @@ private fun TvSettingsBody(
                 ) {
                     vm.setVoiceSearchLanguage(option.tag)
                 }
+            }
+        }
+        TvTogglePill(
+            label = stringResource(R.string.voice_search_on_device_title),
+            checked = ui.onDeviceVoiceSearch || !ui.systemVoiceSearchAvailable,
+            accent = accent,
+            memoryKey = "settings:on-device-voice",
+        ) {
+            if (ui.systemVoiceSearchAvailable) {
+                vm.setOnDeviceVoiceSearch(!ui.onDeviceVoiceSearch)
+            }
+        }
+        if (!ui.systemVoiceSearchAvailable) {
+            Text(
+                text = stringResource(R.string.voice_search_on_device_required),
+                style = MaterialTheme.typography.bodySmall,
+                color = YtmTokens.TextDim,
+            )
+        }
+        if (ui.voiceModelsBytes > 0) {
+            var confirmDelete by remember { mutableStateOf(false) }
+            val size = Formatter.formatShortFileSize(LocalContext.current, ui.voiceModelsBytes)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "${stringResource(R.string.voice_search_models_title)} · $size",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = YtmTokens.TextDim,
+                )
+                TvActionPill(
+                    label = stringResource(R.string.voice_search_models_delete),
+                    icon = null,
+                    accent = accent,
+                    memoryKey = "settings:voice-models-delete",
+                ) { confirmDelete = true }
+            }
+            if (confirmDelete) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmDelete = false },
+                    title = { Text(stringResource(R.string.voice_search_models_delete_title)) },
+                    text = { Text(stringResource(R.string.voice_search_models_delete_message)) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmDelete = false
+                            vm.deleteVoiceModels()
+                        }) {
+                            Text(stringResource(R.string.voice_search_models_delete))
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmDelete = false }) {
+                            Text(stringResource(R.string.voice_search_cancel))
+                        }
+                    },
+                )
             }
         }
 
