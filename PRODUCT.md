@@ -22,7 +22,7 @@ One APK adapts to phone, Android TV and car box / head unit, and the same shared
 
 ## Operating Context
 
-- Android 8.0 (API 26) or newer; package `com.ytmrs.android`, current release line 0.3.x (versionName 0.3.2).
+- Android 8.0 (API 26) or newer; package `com.ytmrs.android`, current release line 0.6.x (versionName 0.6.0).
 - Installed mainly by sideloading the universal APK from GitHub Releases; in-app update checks live under Settings › Updates.
 - Browsing, search and playback work signed out; signing in unlocks feed, library, likes and history. Phone sign-in is Google sign-in in a WebView; Android TV sign-in is a QR code submitted by a phone on the same Wi-Fi, with WebView sign-in also available.
 - User-visible text is American English, stored in `android/app/src/main/res/values/strings.xml`.

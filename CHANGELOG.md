@@ -10,6 +10,43 @@ The Android app is versioned separately from the desktop app, in
 Android tags out of the desktop workflow's `v*` tags. This first Android
 release tracks upstream v0.4.2, the latest upstream release.
 
+## 0.6.0 (2026-12-31, tag android-v0.6.0)
+
+Feature release with on-device voice search powered by TinyASR.
+
+### Which file do I download?
+
+- **Android** (phones, Android TV, car boxes): `ytm-rs-android-0.6.0.apk` —
+  one universal APK with `arm64-v8a` (most phones and TVs), `armeabi-v7a`
+  (older devices), and `x86_64` (emulators) libraries. Android 8.0
+  (API 26) or newer is required. Download it, allow installs from your
+  browser or Files app if prompted, and open it. The
+  `ytm-rs-android-0.6.0.apk.sha256` file next to it is the APK's SHA-256
+  checksum.
+
+### Changes in 0.6.0
+
+- **On-device voice search:** tapping the mic or the TV remote's Search key
+  now listens immediately and automatically detects the spoken language
+  (English, Vietnamese, Japanese, Korean, Chinese, Spanish, and French) with
+  TinyASR, without a language picker. Speech is transcribed on the device.
+- **Small on-demand models:** the first use downloads only the ~6 MB
+  language-detection files; a language's model downloads when that language is
+  first spoken (32–39 MB) or pinned in Settings. Downloads are checksum-verified,
+  show progress, and can be retried or cancelled. Models are stored in the
+  app's private storage and can be deleted from Settings.
+- **Auto and manual language:** Settings › Language & region on phone/car and
+  Settings on TV keep an optional language pin; the on-device switch controls
+  whether the system recognizer or on-device recognition is used (on-device is
+  automatic on devices without a system recognizer).
+- **Playback and reliability:** playback pauses while listening and resumes
+  afterward; the TV search dialog keeps D-pad focus stable; downloads handle
+  low storage separately from network errors.
+- **Settings and docs:** "On-device voice search" switch and downloaded-model
+  size/delete on phone, car, and TV; privacy notes cover Hugging Face model
+  downloads and no audio leaves the device; TinyASR Apache-2.0 attribution is
+  included in `THIRD_PARTY_NOTICES.md`.
+
 ## 0.5.0 (2026-12-31, tag android-v0.5.0)
 
 Feature release synced with [upstream ytm-rs](https://github.com/grapedjuice/ytm-rs) through `v0.5.2` (`fefcf5b`), with the first mobile ports of the new lyrics, translation, sign-in, and Song info work, plus a download-service crash fix.
