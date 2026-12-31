@@ -1,6 +1,7 @@
 package com.ytmrs.android.ui.screens
 
 import android.os.Build
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -3499,6 +3500,65 @@ private fun SettingsLanguagePage(
                 }
             }
         }
+
+        SettingsCard {
+            SettingsToggleRow(
+                title = stringResource(R.string.voice_search_on_device_title),
+                subtitle = stringResource(
+                    if (ui.systemVoiceSearchAvailable) R.string.voice_search_on_device_subtitle
+                    else R.string.voice_search_on_device_required,
+                ),
+                checked = ui.onDeviceVoiceSearch || !ui.systemVoiceSearchAvailable,
+                accent = accent,
+                enabled = ui.systemVoiceSearchAvailable,
+                onCheckedChange = vm::setOnDeviceVoiceSearch,
+            )
+            if (ui.voiceModelsBytes > 0) {
+                var confirmDelete by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.voice_search_models_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.voice_search_models_size,
+                                Formatter.formatShortFileSize(LocalContext.current, ui.voiceModelsBytes),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = YtmTokens.TextFaint,
+                        )
+                    }
+                    TextButton(onClick = { confirmDelete = true }) {
+                        Text(stringResource(R.string.voice_search_models_delete), color = accent)
+                    }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text(stringResource(R.string.voice_search_models_delete_title)) },
+                        text = { Text(stringResource(R.string.voice_search_models_delete_message)) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                vm.deleteVoiceModels()
+                            }) {
+                                Text(stringResource(R.string.voice_search_models_delete))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) {
+                                Text(stringResource(R.string.voice_search_cancel))
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -4255,6 +4315,7 @@ private fun SettingsToggleRow(
     subtitle: String = "",
     checked: Boolean,
     accent: Color,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val surface = accentSurface(accent)
@@ -4272,6 +4333,7 @@ private fun SettingsToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = surface.content,
                 checkedTrackColor = surface.container,

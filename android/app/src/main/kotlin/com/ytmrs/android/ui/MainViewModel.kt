@@ -132,7 +132,6 @@ data class UiState(
     val onDeviceVoiceSearch: Boolean = false,
     val voiceModelsBytes: Long = 0L,
     val voiceQuery: VoiceQueryState = VoiceQueryState.Hidden,
-    val voiceLanguagePickerOpen: Boolean = false,
     val actionTrack: FfiTrack? = null,
     /** The playlist this track menu was opened from (id + its setVideoId), for remove/move. */
     val actionPlaylistId: String? = null,
@@ -476,10 +475,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (cur.voiceQuery !is VoiceQueryState.Hidden) {
             cancelVoiceQuery()
-            return true
-        }
-        if (cur.voiceLanguagePickerOpen) {
-            dismissVoiceLanguagePicker()
             return true
         }
         if (cur.actionTrack != null) {
@@ -2235,14 +2230,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-    }
-
-    fun showVoiceLanguagePicker() {
-        _ui.update { if (it.voiceLanguagePickerOpen) it else it.copy(voiceLanguagePickerOpen = true) }
-    }
-
-    fun dismissVoiceLanguagePicker() {
-        _ui.update { if (it.voiceLanguagePickerOpen) it.copy(voiceLanguagePickerOpen = false) else it }
     }
 
     fun setContentLanguage(languageCode: String) =

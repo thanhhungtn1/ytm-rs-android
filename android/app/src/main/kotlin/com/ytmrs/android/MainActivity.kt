@@ -59,12 +59,13 @@ import com.ytmrs.android.ui.AppRoute
 import com.ytmrs.android.ui.DeviceFormFactor
 import com.ytmrs.android.ui.MainViewModel
 import com.ytmrs.android.ui.RecognizeState
+import com.ytmrs.android.ui.VoiceQueryState
 import com.ytmrs.android.ui.car.CarBoxApp
 import com.ytmrs.android.ui.components.LocalSearchBarBounds
 import com.ytmrs.android.ui.components.SearchBarBoundsHolder
 import com.ytmrs.android.ui.components.YtmFullscreenVideoOverlay
 import com.ytmrs.android.ui.components.YtmRecognizeSongDialog
-import com.ytmrs.android.ui.components.YtmVoiceSearchLanguageDialog
+import com.ytmrs.android.ui.components.YtmVoiceQueryDialog
 import com.ytmrs.android.ui.phone.PhoneApp
 import com.ytmrs.android.ui.rememberDeviceDisplayProfile
 import com.ytmrs.android.ui.theme.KawarpBackdrop
@@ -73,6 +74,7 @@ import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.ui.tv.TvApp
 import com.ytmrs.android.voice.firstSpokenQuery
 import com.ytmrs.android.voice.isVoiceSearchAvailable
+import com.ytmrs.android.voice.shouldUseOnDeviceVoiceSearch
 import com.ytmrs.android.voice.voiceSearchIntent
 
 class MainActivity : ComponentActivity() {
@@ -105,12 +107,26 @@ class MainActivity : ComponentActivity() {
     private val recordAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val action = pendingRecordAction
+        pendingRecordAction = null
         if (granted) {
-            viewModel.recognizeSong()
+            when (action) {
+                PendingRecordAction.RecognizeSong -> viewModel.recognizeSong()
+                PendingRecordAction.VoiceSearch -> viewModel.startVoiceSearch()
+                null -> Unit
+            }
         } else {
-            viewModel.showToast(getString(R.string.recognize_permission_denied))
+            when (action) {
+                PendingRecordAction.RecognizeSong -> viewModel.showToast(getString(R.string.recognize_permission_denied))
+                PendingRecordAction.VoiceSearch -> viewModel.showToast(getString(R.string.voice_search_permission_denied))
+                null -> Unit
+            }
         }
     }
+
+    private enum class PendingRecordAction { RecognizeSong, VoiceSearch }
+
+    private var pendingRecordAction: PendingRecordAction? = null
 
     private var voiceAvailable = false
 
@@ -123,8 +139,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Tapping the mic asks for the spoken language first; the pick is saved and then launches. */
-    private fun requestVoiceSearch() = viewModel.showVoiceLanguagePicker()
+    /** Tapping the mic or the TV Search key starts voice search with the saved engine. */
+    private fun requestVoiceSearch() {
+        val useOnDevice = shouldUseOnDeviceVoiceSearch(
+            viewModel.ui.value.onDeviceVoiceSearch,
+            voiceAvailable,
+        )
+        if (!useOnDevice) {
+            launchVoiceSearch(viewModel.ui.value.voiceSearchLanguage)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.startVoiceSearch()
+        } else {
+            pendingRecordAction = PendingRecordAction.VoiceSearch
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     private fun launchVoiceSearch(languageTag: String?) {
         try {
@@ -138,16 +169,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun onVoiceLanguageSelected(languageTag: String?) {
-        viewModel.dismissVoiceLanguagePicker()
-        viewModel.setVoiceSearchLanguage(languageTag)
-        launchVoiceSearch(languageTag)
-    }
-
     private fun requestRecognizeSong() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             viewModel.recognizeSong()
         } else {
+            pendingRecordAction = PendingRecordAction.RecognizeSong
             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -224,7 +250,7 @@ class MainActivity : ComponentActivity() {
             }
 
             BackHandler(
-                enabled = ui.videoFullscreen || ui.nowPlayingOpen || ui.canGoBack || ui.voiceLanguagePickerOpen || ui.actionTrack != null,
+                enabled = ui.videoFullscreen || ui.nowPlayingOpen || ui.canGoBack || ui.voiceQuery !is VoiceQueryState.Hidden || ui.actionTrack != null,
             ) {
                 viewModel.popBack()
             }
@@ -310,12 +336,13 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    if (ui.voiceLanguagePickerOpen) {
-                        YtmVoiceSearchLanguageDialog(
+                    if (ui.voiceQuery !is VoiceQueryState.Hidden) {
+                        YtmVoiceQueryDialog(
+                            state = ui.voiceQuery,
                             accent = accent,
-                            selectedLanguageTag = ui.voiceSearchLanguage,
-                            onDismiss = viewModel::dismissVoiceLanguagePicker,
-                            onSelect = ::onVoiceLanguageSelected,
+                            onConfirm = viewModel::confirmVoiceDownload,
+                            onStop = viewModel::stopVoiceListening,
+                            onCancel = viewModel::cancelVoiceQuery,
                         )
                     }
 
@@ -400,9 +427,7 @@ class MainActivity : ComponentActivity() {
         val isDown = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
         when (event.keyCode) {
             KeyEvent.KEYCODE_SEARCH -> {
-                if (isDown) {
-                    if (voiceAvailable) requestVoiceSearch() else viewModel.navigateTop(AppRoute.Search)
-                }
+                if (isDown) requestVoiceSearch()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_NEXT -> {

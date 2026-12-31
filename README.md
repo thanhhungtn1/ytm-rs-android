@@ -80,7 +80,7 @@ The current Android release is [ytm-rs for Android 0.5.0](https://github.com/tha
 - Songs play as their album recordings; where a song has an official music video, the video version can be opened (with fullscreen on phone, and picture-in-picture from the video HUD) and switched back.
 - **Offline downloads** on a Media3 DownloadManager over the shared stream cache: a fresh signed URL per open, offline playback from cache, and mobile-data gating.
 - Karaoke-style synced lyrics with word-by-word timing, romanization and translation where the source provides them, over an animated artwork backdrop that follows the accent color of the artwork. Manual multi-provider lyrics search, local `.lrc`/plain-text lyrics import, a separate lyrics font setting, and the screen stays awake while reading lyrics, even paused.
-- **Voice search** on phone, TV and car, with an automatic (device) or hand-picked spoken language.
+- **Voice search** on phone, TV and car: on-device TinyASR recognizes the spoken language automatically (English, Vietnamese, Japanese, Korean, Chinese, Spanish, and French models download as needed), and the language can be pinned in Settings.
 - **Recognize song:** records a short clip from the microphone and identifies it (Shazam fingerprinting in the Rust core), then matches it to a YouTube Music track you can play, queue, or search.
 - **Song info locale:** pick the language and country YouTube is asked for (or leave it automatic from your device), so titles, shelves and charts come in your language where YouTube has them.
 - **Playlist import and export:** import a playlist file (this app's CSV/JSON exports taken as-is by video id; foreign rows matched by search with a duration check), and export playlists as CSV or JSON, whole and in order.
@@ -209,9 +209,10 @@ This fork does not publish desktop builds; sync from upstream instead of patchin
 ## Notes
 
 - ytm-rs (both builds) is an unofficial client. Changes to YouTube Music or third-party services can affect playback, sign-in or lyrics in either build.
-- The Android app reaches the same services the desktop app does (YouTube Music's own API, lyrics providers, Shazam for recognition). See [Privacy](PRIVACY.md) for the upstream service list. On Android, the Google cookie is kept in encrypted storage, the microphone is used only for Recognize song, and notifications permission is for the media-session notification.
+- The Android app reaches the same services the desktop app does (YouTube Music's own API, lyrics providers, Shazam for recognition). See [Privacy](PRIVACY.md) for the upstream service list. On Android, the Google cookie is kept in encrypted storage, the microphone is used for on-device voice search and Recognize song, voice-search models download from `huggingface.co` when needed, and notifications permission is for the media-session notification.
 - The first song after launch can take a few seconds while the app prepares YouTube's player; after that, songs start quickly. This is true upstream as well.
 - No audio goes through the Listen together relay on desktop; every listener streams from YouTube Music themselves.
+- Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing
 
