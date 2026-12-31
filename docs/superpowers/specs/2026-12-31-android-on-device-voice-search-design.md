@@ -1,0 +1,275 @@
+# Android On-Device Voice Search with TinyASR — Design
+
+**Date:** 2026-12-31
+**Status:** Proposed for approval
+**Related:** [2026-12-23 research](../plans/2026-12-23-android-on-device-voice-search-research.md),
+[2026-12-11 voice search plan](../plans/2026-12-11-android-voice-search.md)
+
+## Intent and why
+
+Voice search in the Android app launches the system recognizer through `RecognizerIntent`.
+Devices without a recognizer (AOSP TV boxes, aftermarket head units, emulators without Google
+apps) get no mic at all, and even where the system recognizer exists the audio is handled by a
+system/cloud service. The goal is on-device speech recognition for voice search so it works on
+any device and can run fully offline after a one-time model download.
+
+The chosen engine is [TinyASR](https://github.com/dkaraush/tinyasr) (pinned commit
+`c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, 2026-12-29): a dependency-free Rust library with
+INT4 Zipformer models, ~30–38 MiB per language pack, built-in Silero VAD, `tinylid` spoken
+language identification, and all seven existing picker languages covered:
+
+| Pack (`models/<name>.tzf.gz`) | Languages | Download | SHA-256 (gz, from HF LFS) |
+| --- | --- | ---: | --- |
+| `en-es-it-pt` | en, es, it, pt | 32,201,841 B | `7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20` |
+| `vi` | vi | 36,794,068 B | `57435cb0ccc03aabd571b15fe550dcb5474f7abc75d4e7f541aaa7d5cf6d25fe` |
+| `ja` | ja | 38,764,152 B | `a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7` |
+| `ko` | ko | 37,771,646 B | `90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0` |
+| `zh` | zh | 37,248,441 B | `87a92276ab44577626e144665c61dcf3b3d750315ee6575c52ce40e12e4fb6ac` |
+| `fr-de` | fr, de | 32,274,593 B | `bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226` |
+| `silero_vad.onnx.gz` | shared VAD | 1,936,861 B | `4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13` |
+| `tinylid.bin.gz` | language ID | 3,877,996 B | `40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876` |
+
+Model files are pinned to Hugging Face revision
+`0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` of `TelegramMessenger/TinyASR`. `tinypar` is not
+used (paragraph splitting is irrelevant to a short query).
+
+## Goals
+
+- Voice search works on phone, Android TV, and car box with no system recognizer, and can be
+  forced on any device, using TinyASR fully on device.
+- Spoken text goes through the existing `MainViewModel.onSpokenQuery` path: Search opens, the
+  query runs, and it is saved in recent searches exactly like a system-recognizer query.
+- Explicit language picks use that language's pack and skip language detection. "Auto" uses
+  `tinylid` across the languages of installed packs.
+- Model packs download on demand with a size/disk-space check, progress, cancel/retry, SHA-256
+  verification, and a delete-all action. Nothing is bundled in the APK.
+- The existing system recognizer flow stays the default where a recognizer exists; the mic and
+  the TV remote Search key keep their current entry points.
+- Audio never leaves the device. The only network use is downloading model files.
+
+## Non-goals
+
+- Streaming/partial transcription while the person is still speaking. A query is recorded to
+  silence or the cap, then transcribed in one full-context pass.
+- Voice actions beyond producing a search query (the existing `MEDIA_PLAY_FROM_SEARCH` and media
+  session handling is untouched).
+- Languages outside the current seven presets, pack sharing/import, or managing models from a
+  computer.
+- In-car in-app capture while driving; Android Auto continues to rely on the system assistant.
+  In-app capture is for parked/head-unit use as today.
+
+## Anti-goals
+
+- No model binaries in the APK or a hidden background download.
+- No new Gradle dependency, no ONNX Runtime/JNI library, and no second ASR runtime.
+- No uploading or transmitting recorded audio anywhere.
+- No regression of system voice search, language picker order, or the TV Search key.
+
+## Constraints and verified facts
+
+- GPL-3.0 project. TinyASR's current LICENSE/Cargo.toml/README are Apache-2.0 (an open issue asks
+  about contributor consent for the 2026-12-29 relicensing from GPL-3.0-or-later). Both Apache-2.0
+  and GPL-3.0-or-later are compatible with this GPL-3.0 app. Add TinyASR attribution and the
+  Apache-2.0 notice.
+- crates.io `tinyasr 0.1.0` is the older API/model format (GPL-3.0-or-later). Pin the git
+  revision above instead; it implements model/API version 10.
+- Verified cross-compilation with `cargo-ndk` and NDK 27.3 for all three ABIs:
+  - `arm64-v8a` and `x86_64` build as-is.
+  - `armeabi-v7a` fails on TinyASR's inline NEON assembly unless compiled with
+    `-C target-feature=+neon`; with that flag `libtinyasr` builds. All API 26+ ARMv7 Android
+    devices have NEON.
+- `tinyasr::Models` and `tinyasr::lid::Model` are `Send + Sync`, so they can live in a shared
+  cache. `Models::load_file` streams the `.tzf` from disk, avoiding a second full copy in RAM.
+- TinyASR takes mono 16 kHz `f32` in `[-1, 1]`, and its `Transcription` yields `Word { text,
+  join, start, end }` pieces; `join` means "no space before this word" (needed for CJK).
+- Target device floor is the connected Chromecast (`sabrina`): `armeabi-v7a`, API 34, 2 GB RAM.
+  A low-end Snapdragon 680 was measured at ~RTF 0.1 for a long file and ~165 MB steady RSS;
+  short-query latency and memory on the Chromecast must still be measured.
+- Existing pieces to reuse: `RECORD_AUDIO` is declared; `RecognizeSongCapture.kt` is the
+  16 kHz mono `AudioRecord` pattern; `AppUpdater.kt` shows `HttpURLConnection` with the app's
+  proxy settings; `SessionStore` stores voice language; `YtmVoiceSearchLanguageDialog` and the
+  language picker order (English, Vietnamese, Auto, then the rest) stay.
+
+## Approaches considered
+
+- **TinyASR in the Rust core (chosen).** Fits the existing UniFFI/cargo-ndk layout, covers all
+  seven languages, best tiny-model accuracy, VAD and language ID included, Apache-2.0.
+  Trade-offs: young v0.1 project, per-language packs, armv7 needs the NEON flag and a real
+  device check.
+- **Whisper via `whisper-rs` (previous research recommendation).** One 57 MB base model covers
+  all languages with auto-detect, but weaker tiny/base accuracy outside English, a fixed
+  30-second encoder window is slower on TV hardware, and cross-compiling whisper.cpp is fussier.
+  Not chosen now that TinyASR exists.
+- **Moonshine Android AAR.** Fast streaming SDK, but no French, Korean under a non-commercial
+  license, no language detection, and it adds an ONNX Runtime AAR outside the Rust core.
+- **Model delivery:** bundle vs download. Chosen: download on demand. Bundling adds 32–80+ MB to
+  the universal APK for languages a person may never use. Chosen download set: explicit
+  language → its pack + shared VAD if missing; Auto → English pack + Vietnamese pack + VAD +
+  `tinylid` (about 75 MB) when nothing is installed, then only missing pieces.
+
+## Design
+
+### 1. Rust core (`crates/ytm-android-ffi`)
+
+Add `tinyasr` as a pinned git dependency in `crates/ytm-android-ffi/Cargo.toml`
+(`rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"`), and add these UniFFI exports in a new
+`src/voice.rs`:
+
+- `preload_voice_model(pack_path: String, vad_path: String)` — loads and caches the pack so it
+  can warm up while the person is speaking. Non-fatal on failure; the later transcription
+  reports the real error.
+- `preload_voice_language_id(lid_path: String, vad_path: String)` — same for `tinylid` + VAD.
+- `detect_voice_language(pcm16k_le: Vec<u8>, lid_path: String, vad_path: String, candidates:
+  Vec<String>) -> Result<Option<String>, AndroidCoreError>` — converts PCM, runs `tinylid` with
+  the candidate codes, returns the detected code or `None` for no speech.
+- `transcribe_voice_query(pcm16k_le: Vec<u8>, pack_path: String, vad_path: String,
+  language_code: String, beam: u32) -> Result<String, AndroidCoreError>` — loads/uses the cached
+  pack, runs a `Transcription` over the clip with the chosen language and beam, joins words
+  respecting `Word.join`, trims, and returns the query text.
+- `release_voice_models()` — drops the cached pack and language-ID models (called after deleting
+  model files).
+
+Details:
+
+- One cache behind a `Mutex` holds at most one loaded recognizer pack and one `tinylid` model,
+  keyed by path; a different path replaces the previous one so only one pack occupies memory.
+  Paths are matched against the files the app passes in `<filesDir>/voice-models/`.
+- Thread count: `Models::set_threads(min(available_parallelism, 4))` on load. No CPU-affinity
+  pinning in this version; tune from the Chromecast measurements.
+- Beam width: 4 by default (TinyASR's default). The parameter lets the app lower it to 1 if TV
+  measurements require it; the first release can pass 4.
+- PCM input is mono 16-bit little-endian bytes; reject empty, odd-length, or over-10-second
+  input, convert `i16 -> f32 / 32768.0`. Word joining is a pure helper with unit tests
+  (spacing, `join = true` for CJK, punctuation, empty result).
+- `AndroidCoreError::RequestFailed { reason }` carries load/transcription errors with a concise
+  message.
+
+Build: in `android/build-rust.ps1`, set the armv7-only rustflag (append to any existing
+`CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS`; add `-C target-feature=+neon`). Lift the
+limit if Cargo rejects per-target rustflags when several `-t` targets are passed in one
+`cargo ndk` invocation.
+
+### 2. Android model store and catalog (`com.ytmrs.android.voice`)
+
+- `VoiceModels.kt` (no Android dependencies; unit-tested): the catalog above (pack id, file name,
+  compressed byte count, SHA-256, languages, URL built from the pinned Hugging Face revision),
+  shared VAD and `tinylid` entries, and mappings:
+  - preset tag → `(packId, languageCode)`: `en-US` → `(en-es-it-pt, en)`, `vi-VN` → `(vi, vi)`,
+    `ja-JP` → `(ja, ja)`, `ko-KR` → `(ko, ko)`, `zh-CN` → `(zh, zh)`, `es-ES` →
+    `(en-es-it-pt, es)`, `fr-FR` → `(fr-de, fr)`.
+  - Auto download set: `en-es-it-pt`, `vi`, VAD, `tinylid`.
+  - `candidatesForInstalledPacks(installedPackIds)` and `packForLanguage(code)` for language ID.
+- `VoiceModelStore.kt`: files under `<filesDir>/voice-models/`:
+  - `packs/<packId>.tzf`, `vad/silero_vad.onnx`, `lid/tinylid.bin`.
+  - `isInstalled(...)` checks the final file exists and is non-empty; temp files are named
+    `*.part` and removed at startup and on failure/cancel.
+  - `ensure(...)`: check free space (`usableSpace` > 2× remaining compressed bytes), show
+    progress by updating UI state on byte counts while streaming through `DigestInputStream`
+    (hash compressed bytes) → `GZIPInputStream` → `.part` file, verify SHA-256, rename to final
+    file. Uses `HttpURLConnection` with the app's proxy settings, a user agent, 10 s connect /
+    30 s read timeouts, and HTTPS only. Errors map to short messages for the dialog.
+  - `deleteAll()` removes the directory and clears the Rust cache via `release_voice_models()`.
+  - Downloads run in the `MainViewModel` coroutine scope (no new service, no background
+    download). Cancelling deletes the `.part` file.
+
+### 3. Capture and flow
+
+- `VoiceQueryCapture.kt`: same `AudioRecord` pattern as `RecognizeSongCapture` at 16 kHz mono
+  PCM16 (source `MIC`), max 8 seconds, 20 ms chunks. A pure `VoiceActivityGate` decides when to
+  auto-stop: stop after ~0.3 s of speech followed by ~1.2 s of silence, or at the 8 s cap;
+  returns PCM bytes and whether speech was heard. A Stop action ends capture early. Missing
+  permission/initialization failures raise a typed exception like `RecognizeSongCapture`.
+- Effective engine: `systemRecognizerAvailable` is checked once at Activity start.
+  On-device is used when the stored "On-device voice search" switch is on **or** no system
+  recognizer exists; otherwise the existing `RecognizerIntent` flow runs unchanged. The mic
+  and TV Search key are always available now because packs can be downloaded (previously hidden
+  without a recognizer); if offline with no models the flow reports that download is needed.
+- Language picker stays the same. On selection:
+  - System engine: unchanged `launchVoiceSearch(tag)`.
+  - On-device engine: `MainViewModel.startVoiceSearch(languageTag)`:
+    1. Compute the missing files for the choice (explicit pack + VAD, or Auto's set). If any
+       are missing, post a download prompt listing items/size; Cancel stops. Confirm downloads
+       with progress, cancel, and retry, then continue.
+    2. Request `RECORD_AUDIO` if not granted (the existing permission launcher remembers
+       whether the pending action is Recognize song or voice search).
+    3. Show the listening dialog (level meter, Stop). On listening start, call
+       `preload_voice_model` (or `preload_voice_language_id` for Auto) on `Dispatchers.IO` so
+       load overlaps the speech.
+    4. When capture ends: empty/silent → toast "Didn't catch that" (new string), no search.
+       Otherwise show "Transcribing…" and run on `Dispatchers.IO`/`Default`: for Auto, call
+       `detect_voice_language` with the installed packs' languages, map the result to its pack
+       and language, then `transcribe_voice_query`; for explicit, call
+       `transcribe_voice_query` with the mapped code. Return to idle before calling
+       `onSpokenQuery(text)`; empty text uses the same "didn't catch that" toast. Errors show a
+       short toast/dialog and leave playback/search alone.
+  - Only one voice query or download runs at a time; dismissing cancels the job and releases
+    the recorder. Rotation is safe because the ViewModel owns the flow.
+- New composables/dialogs (phone, TV, and car shells share them, mirroring the Recognize song
+  dialog): download confirm/progress, listening (level + Stop, D-pad focusable), transcribing.
+  All new text goes in `res/values/strings.xml`.
+- Model packs are verified before each use by existence/size; `tinyasr` itself validates the
+  loaded model format and returns a clear error.
+
+### 4. Settings, privacy, and attribution
+
+- Settings › Language & region gets a "Voice search" card: an "On-device voice search" switch
+  (stored in `SessionStore`; on and non-toggleable when the device has no system recognizer)
+  and, when models are installed, a "Downloaded voice models" row showing total size with a
+  confirmed Delete action. State is refreshed after download/delete.
+- Docs updated where they claim the microphone is only for Recognize song and list network
+  services: `PRIVACY.md`, `README.md` (Android features line and privacy paragraph), and
+  `PRODUCT.md`. State that on-device voice search records and transcribes on the device, that
+  model files are fetched from `huggingface.co` on request, and that no audio is uploaded.
+- Add TinyASR attribution and the Apache-2.0 notice (`THIRD_PARTY_NOTICES.md` referenced from
+  the README).
+
+## Failure handling
+
+| Case | Behavior |
+| --- | --- |
+| No network / Hugging Face unreachable | Download dialog shows failure and Retry; no partial file kept. |
+| SHA-256 mismatch | Delete temp, show failure; pack stays not installed. |
+| Low storage | Refuse before download and say how much is needed. |
+| Download cancelled or app killed | `.part` deleted now or cleaned next start; final files untouched. |
+| Permission denied | Toast explaining voice search needs the microphone; nothing recorded. |
+| Microphone init failure | Same kind of unavailable message as Recognize song. |
+| Silence / empty transcript | "Didn't catch that" toast; query and playback unchanged. |
+| Model load/transcription error | Toast with the reason; search and playback unchanged. |
+| Auto detects nothing | "Didn't catch that"; no search. |
+
+## Testing and verification
+
+- Rust: unit tests for PCM decoding (odd/empty/over-long/clamping) and word joining (`join`,
+  spaces, CJK, punctuation, empty). Run `cargo clippy --locked --all-targets -- -D warnings`
+  and `cargo test --locked` (plus the repo-root checks from `AGENTS.md`, and the same checks
+  inside `crates/` since `ytm-android-ffi` is a separate workspace). `android/build-rust.ps1`
+  must build all three ABIs and regenerate the UniFFI Kotlin bindings.
+- Kotlin JVM tests (`VoiceModelLogicTest.kt`): catalog covers every preset and pack language;
+  tag→pack/code mapping; Auto candidate list and pack lookup; install-set computation for
+  explicit vs Auto; download-set math; and the `VoiceActivityGate` stop decisions at its
+  thresholds. Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` in `android/`.
+- Device check on the Chromecast with the **release** APK (`:app:assembleRelease`, `adb install
+  -r -d`, launch): turn on On-device voice search, download English, speak "daft punk" and a
+  song title, confirm Search results and recent searches; test TV Search key; test Auto after
+  installing Vietnamese; test airplane mode after download; delete models and test re-download.
+  Record cold pack load time, transcription time after stop for 3 s and 6 s queries, and peak
+  memory (`dumpsys meminfo`). If a 3 s query is not usable on the Chromecast, try beam 1 and
+  thread tuning and report numbers before treating the feature as done.
+- If a phone is available, check one phone flow (explicit English and Auto) as well.
+
+## Open risks
+
+- TinyASR is a young project; the pinned revision and the thin UniFFI surface keep it
+  replaceable. Model format/API version 10 must match the pinned pack files.
+- License provenance discussion is open upstream; both possible licenses are compatible with
+  this app. Attribution/notice is included either way.
+- ARMv7 performance and memory on a 2 GB Chromecast are unmeasured; this is the main unknown
+  and is checked before declarations of done.
+
+## Decisions left to the builder
+
+- Exact UI layout/typography of the new dialogs and the level meter.
+- Exact voice-activity RMS thresholds and timing constants (within the bounds above).
+- Rust cache data structures and error wording.
+- Whether to split the work into separate PRs (suggested: Rust engine + build; model store +
+  settings/docs; capture + flow + UI).
