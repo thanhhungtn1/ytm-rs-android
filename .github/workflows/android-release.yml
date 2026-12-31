@@ -83,6 +83,8 @@ jobs:
       # metadata extraction, because the release-profile .so is stripped.
       - name: Build the Rust core and Kotlin bindings
         env:
+          # TinyASR's ARMv7 path uses NEON assembly, which the bare armv7 target does not enable.
+          CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS: "-C target-feature=+neon"
           # Optional: gives this build access to the hosted lyrics proxy. Without it, the
           # other lyrics sources still work and Settings explains why Better Lyrics is off.
           LYRICS_PROXY_KEY: ${{ secrets.LYRICS_PROXY_KEY_ANDROID }}
