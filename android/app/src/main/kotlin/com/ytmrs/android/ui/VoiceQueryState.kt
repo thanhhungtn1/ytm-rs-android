@@ -7,6 +7,20 @@ enum class VoiceDownloadFailure { Space, Network }
 fun voiceDownloadFailure(error: Throwable?): VoiceDownloadFailure =
     if (error is InsufficientSpaceException) VoiceDownloadFailure.Space else VoiceDownloadFailure.Network
 
+enum class VoiceDialogFocus { None, Confirm, Retry, Listening, Cancel }
+
+/** The focus phase of the voice dialog; continuous listening levels keep the same phase. */
+fun voiceDialogFocus(state: VoiceQueryState): VoiceDialogFocus = when (state) {
+    is VoiceQueryState.Hidden -> VoiceDialogFocus.None
+    is VoiceQueryState.Download -> when {
+        state.failure != null -> VoiceDialogFocus.Retry
+        state.downloadedBytes == null -> VoiceDialogFocus.Confirm
+        else -> VoiceDialogFocus.Cancel
+    }
+    is VoiceQueryState.Listening -> VoiceDialogFocus.Listening
+    is VoiceQueryState.Transcribing -> VoiceDialogFocus.Cancel
+}
+
 sealed interface VoiceDownloadTarget {
     data object DetectionSetup : VoiceDownloadTarget
 

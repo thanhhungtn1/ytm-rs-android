@@ -49,9 +49,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.ytmrs.android.R
+import com.ytmrs.android.ui.VoiceDialogFocus
 import com.ytmrs.android.ui.VoiceDownloadFailure
 import com.ytmrs.android.ui.VoiceDownloadTarget
 import com.ytmrs.android.ui.VoiceQueryState
+import com.ytmrs.android.ui.voiceDialogFocus
 import com.ytmrs.android.ui.theme.YtmTokens
 import com.ytmrs.android.ui.theme.accentButtonColors
 import kotlin.math.abs
@@ -116,8 +118,11 @@ fun YtmVoiceQueryDialog(
 
     Dialog(onDismissRequest = onCancel) {
         val primaryFocus = remember { FocusRequester() }
-        val wantsPrimaryFocus = confirmState || failed || listening != null
-        LaunchedEffect(state, wantsPrimaryFocus) {
+        val focusPhase = voiceDialogFocus(state)
+        val wantsPrimaryFocus = focusPhase == VoiceDialogFocus.Confirm ||
+            focusPhase == VoiceDialogFocus.Retry ||
+            focusPhase == VoiceDialogFocus.Listening
+        LaunchedEffect(focusPhase) {
             if (wantsPrimaryFocus) runCatching { primaryFocus.requestFocus() }
         }
         Column(

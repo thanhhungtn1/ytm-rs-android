@@ -1,6 +1,10 @@
 package com.ytmrs.android
 
+import com.ytmrs.android.ui.VoiceDialogFocus
 import com.ytmrs.android.ui.VoiceDownloadFailure
+import com.ytmrs.android.ui.VoiceDownloadTarget
+import com.ytmrs.android.ui.VoiceQueryState
+import com.ytmrs.android.ui.voiceDialogFocus
 import com.ytmrs.android.ui.voiceDownloadFailure
 import com.ytmrs.android.voice.InsufficientSpaceException
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
@@ -89,5 +93,36 @@ class VoiceSearchLogicTest {
         assertEquals(VoiceDownloadFailure.Space, voiceDownloadFailure(InsufficientSpaceException()))
         assertEquals(VoiceDownloadFailure.Network, voiceDownloadFailure(java.io.IOException("offline")))
         assertEquals(VoiceDownloadFailure.Network, voiceDownloadFailure(null))
+    }
+
+    @Test
+    fun voiceDialogFocus_ignoresListeningLevelUpdates() {
+        assertEquals(
+            voiceDialogFocus(VoiceQueryState.Listening(0f, false)),
+            voiceDialogFocus(VoiceQueryState.Listening(0.9f, true)),
+        )
+        assertEquals(VoiceDialogFocus.Listening, voiceDialogFocus(VoiceQueryState.Listening(0.5f, true)))
+    }
+
+    @Test
+    fun voiceDialogFocus_tracksDownloadPhases() {
+        val target = VoiceDownloadTarget.DetectionSetup
+        assertEquals(VoiceDialogFocus.Confirm, voiceDialogFocus(VoiceQueryState.Download(target, 10)))
+        assertEquals(
+            VoiceDialogFocus.Cancel,
+            voiceDialogFocus(VoiceQueryState.Download(target, 10, downloadedBytes = 5)),
+        )
+        assertEquals(
+            VoiceDialogFocus.Retry,
+            voiceDialogFocus(
+                VoiceQueryState.Download(
+                    target,
+                    10,
+                    downloadedBytes = 10,
+                    failure = VoiceDownloadFailure.Network,
+                ),
+            ),
+        )
+        assertEquals(VoiceDialogFocus.Cancel, voiceDialogFocus(VoiceQueryState.Transcribing("Japanese")))
     }
 }

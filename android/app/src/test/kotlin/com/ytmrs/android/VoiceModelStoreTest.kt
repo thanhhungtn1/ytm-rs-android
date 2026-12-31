@@ -62,6 +62,31 @@ class VoiceModelStoreTest {
             val store = VoiceModelStore(tempDir, baseUrl = server.baseUrl)
             assertTrue(store.ensure(listOf(testFile("missing", gz))) { _, _ -> }.isFailure)
             assertFalse(File(tempDir, "missing.tzf").exists())
+            assertFalse(File(tempDir, "missing.tzf.part").exists())
+        }
+    }
+
+    @Test fun ensure_truncatedGzipFailsAndLeavesNoFiles() = runBlocking {
+        val truncated = gzip("hello voice").copyOf(15)
+        val file = testFile("truncated", truncated)
+        TestServer(truncated).use { server ->
+            val store = VoiceModelStore(tempDir, baseUrl = server.baseUrl)
+            assertTrue(store.ensure(listOf(file)) { _, _ -> }.isFailure)
+            assertFalse(store.isInstalled(file))
+            assertFalse(File(tempDir, "truncated.tzf").exists())
+            assertFalse(File(tempDir, "truncated.tzf.part").exists())
+        }
+    }
+
+    @Test fun ensure_corruptNonGzipFailsAndLeavesNoFiles() = runBlocking {
+        val body = "not a gzip stream".toByteArray()
+        val file = VoiceModelFile("corrupt", "corrupt.tzf.gz", "corrupt.tzf", body.size.toLong(), sha256(body), emptyList())
+        TestServer(body).use { server ->
+            val store = VoiceModelStore(tempDir, baseUrl = server.baseUrl)
+            assertTrue(store.ensure(listOf(file)) { _, _ -> }.isFailure)
+            assertFalse(store.isInstalled(file))
+            assertFalse(File(tempDir, "corrupt.tzf").exists())
+            assertFalse(File(tempDir, "corrupt.tzf.part").exists())
         }
     }
 
@@ -73,6 +98,8 @@ class VoiceModelStoreTest {
             val result = store.ensure(listOf(testFile("small", gz))) { _, _ -> }
             assertTrue(result.exceptionOrNull() is InsufficientSpaceException)
             assertEquals(requests, server.requestCount)
+            assertFalse(File(tempDir, "small.tzf").exists())
+            assertFalse(File(tempDir, "small.tzf.part").exists())
         }
     }
 

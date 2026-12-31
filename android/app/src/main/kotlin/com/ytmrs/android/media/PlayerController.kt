@@ -204,6 +204,7 @@ class PlayerController private constructor(
     @Volatile private var normDownFactor: Float = 1f
     @Volatile private var eqPreGainFactor: Float = 1f
     private var resumeSnapshotJob: Job? = null
+    private var fadePauseJob: Job? = null
 
     private val transportBridge = object : PlaybackService.TransportBridge {
         override fun onSkipNext() = skipNext()
@@ -835,6 +836,8 @@ class PlayerController private constructor(
     }
 
     fun play() {
+        fadePauseJob?.cancel()
+        fadePauseJob = null
         val mc = controller?.takeIf { it.isConnected }
         if (mc == null) {
             if (_state.value.currentTrack != null) {
@@ -1499,11 +1502,13 @@ class PlayerController private constructor(
 
     private fun fadePause() {
         val mc = controller?.takeIf { it.isConnected } ?: return
+        fadePauseJob?.cancel()
+        fadePauseJob = null
         if (!repository.sessionStore.getFadeWhenPausing()) {
             mc.pause()
             return
         }
-        scope.launch {
+        fadePauseJob = scope.launch {
             rampFadeTo(0f, 200)
             mc.pause()
             rampFadeTo(1f, 10)

@@ -357,8 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var toastClearJob: Job? = null
     private var pendingToastAction: (() -> Unit)? = null
     private var voiceJob: Job? = null
-    private var voiceConfirm: CompletableDeferred<Boolean>? = null
-    private var voiceGeneration = 0
+    private val voiceFlow = VoiceFlowOwner()
     @Volatile private var voiceStopRequested = false
     private val voiceStore = VoiceModelStore(
         File(application.filesDir, "voice-models"),
@@ -1976,7 +1975,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun confirmVoiceDownload() {
-        voiceConfirm?.complete(true)
+        voiceFlow.confirm()
     }
 
     fun stopVoiceListening() {
@@ -1984,12 +1983,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelVoiceQuery() {
-        voiceGeneration++
-        voiceConfirm?.complete(false)
-        voiceConfirm = null
+        val old = voiceFlow.cancel()
         voiceJob?.cancel()
         voiceJob = null
+        resumeVoicePlayback(voiceFlow.takePause(old))
         _ui.update { it.copy(voiceQuery = VoiceQueryState.Hidden) }
+    }
+
+    private fun resumeVoicePlayback(trackId: String?) {
+        if (trackId == null) return
+        if (player.state.value.currentTrack?.id == trackId) {
+            player.play()
+        }
     }
 
     private fun refreshVoiceModelsBytes() {
@@ -2006,23 +2011,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var first = true
         while (true) {
             val decision = CompletableDeferred<Boolean>()
-            voiceConfirm = decision
-            if (first && generation == voiceGeneration) {
+            if (!voiceFlow.installConfirm(generation, decision)) return false
+            if (first && voiceFlow.isCurrent(generation)) {
                 _ui.update {
                     it.copy(voiceQuery = VoiceQueryState.Download(target, totalBytes = total))
                 }
             }
-            if (!decision.await() || generation != voiceGeneration) return false
+            if (!decision.await() || !voiceFlow.isCurrent(generation)) return false
             first = false
             _ui.update { state ->
-                if (generation == voiceGeneration) {
+                if (voiceFlow.isCurrent(generation)) {
                     state.copy(voiceQuery = VoiceQueryState.Download(target, totalBytes = total, downloadedBytes = 0))
                 } else {
                     state
                 }
             }
             val result = voiceStore.ensure(files) { done, _ ->
-                if (generation == voiceGeneration) {
+                if (voiceFlow.isCurrent(generation)) {
                     _ui.update { state ->
                         if (state.voiceQuery is VoiceQueryState.Download) {
                             state.copy(
@@ -2044,10 +2049,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val error = result.exceptionOrNull()
             Log.i(VOICE_LOG_TAG, "download failed: ${error?.message}")
-            if (generation != voiceGeneration) return false
+            if (!voiceFlow.isCurrent(generation)) return false
             val failure = voiceDownloadFailure(error)
             _ui.update { state ->
-                if (generation == voiceGeneration) {
+                if (voiceFlow.isCurrent(generation)) {
                     state.copy(
                         voiceQuery = VoiceQueryState.Download(
                             target = target,
@@ -2067,19 +2072,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startVoiceSearch() {
         if (voiceJob?.isActive == true) return
         dismissRecognize()
-        val generation = ++voiceGeneration
+        val generation = voiceFlow.begin()
         voiceStopRequested = false
         voiceJob = viewModelScope.launch {
-            var pausedTrackId: String? = null
-            fun resumePlayback() {
-                val id = pausedTrackId ?: return
-                pausedTrackId = null
-                if (player.state.value.currentTrack?.id == id) {
-                    player.play()
-                }
-            }
             fun updateState(transform: (VoiceQueryState) -> VoiceQueryState) {
-                if (generation == voiceGeneration) {
+                if (voiceFlow.isCurrent(generation)) {
                     _ui.update { it.copy(voiceQuery = transform(it.voiceQuery)) }
                 }
             }
@@ -2101,7 +2098,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
                 }
-                if (generation != voiceGeneration) return@launch
+                if (!voiceFlow.isCurrent(generation)) return@launch
 
                 val vad = voiceStore.fileFor(VOICE_VAD_FILE).absolutePath
                 val lid = voiceStore.fileFor(VOICE_LID_FILE).absolutePath
@@ -2110,7 +2107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val current = player.state.value
                 val currentTrack = current.currentTrack
                 if (current.isPlaying && currentTrack != null) {
-                    pausedTrackId = currentTrack.id
+                    voiceFlow.notePaused(generation, currentTrack.id)
                     player.pause()
                 }
                 updateState { VoiceQueryState.Listening(0f, false) }
@@ -2129,7 +2126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val clip = VoiceQueryCapture.record(
                     shouldStop = { voiceStopRequested },
                     onLevel = { level, hearing ->
-                        if (generation == voiceGeneration) {
+                        if (voiceFlow.isCurrent(generation)) {
                             _ui.update { state ->
                                 if (state.voiceQuery is VoiceQueryState.Listening) {
                                     state.copy(voiceQuery = VoiceQueryState.Listening(level, hearing))
@@ -2141,7 +2138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                 )
                 preloadJob.join()
-                if (generation != voiceGeneration) return@launch
+                if (!voiceFlow.isCurrent(generation)) return@launch
                 if (!clip.heard) {
                     showToast(getString(R.string.voice_search_nothing_heard))
                     return@launch
@@ -2214,21 +2211,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showToast(getString(R.string.voice_search_nothing_heard))
                     return@launch
                 }
-                if (generation == voiceGeneration) {
+                if (voiceFlow.isCurrent(generation)) {
                     _ui.update { it.copy(voiceQuery = VoiceQueryState.Hidden) }
-                    resumePlayback()
+                    resumeVoicePlayback(voiceFlow.takePause(generation))
                     onSpokenQuery(query)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VoiceCaptureUnavailableException) {
-                showToast(getString(R.string.voice_search_mic_unavailable))
+                if (voiceFlow.isCurrent(generation)) {
+                    showToast(getString(R.string.voice_search_mic_unavailable))
+                }
             } catch (e: Exception) {
-                showToast(e.localizedMessage ?: getString(R.string.voice_search_failed))
+                if (voiceFlow.isCurrent(generation)) {
+                    showToast(e.localizedMessage ?: getString(R.string.voice_search_failed))
+                }
             } finally {
-                resumePlayback()
-                voiceConfirm = null
-                if (generation == voiceGeneration) {
+                resumeVoicePlayback(voiceFlow.takePause(generation))
+                voiceFlow.clearConfirm(generation)
+                if (voiceFlow.isCurrent(generation)) {
                     _ui.update { it.copy(voiceQuery = VoiceQueryState.Hidden) }
                 }
             }
