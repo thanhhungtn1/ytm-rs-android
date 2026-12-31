@@ -104,8 +104,10 @@ used (paragraph splitting is irrelevant to a short query).
   license, no language detection, and it adds an ONNX Runtime AAR outside the Rust core.
 - **Model delivery:** bundle vs download. Chosen: download on demand. Bundling adds 32–80+ MB to
   the universal APK for languages a person may never use. Chosen download set: explicit
-  language → its pack + shared VAD if missing; Auto → English pack + Vietnamese pack + VAD +
-  `tinylid` (about 75 MB) when nothing is installed, then only missing pieces.
+  language → its pack + shared VAD if missing; Auto → VAD + `tinylid` if missing, plus the
+  English and Vietnamese packs (about 75 MB total) only when no recognizer pack is installed
+  yet. Once any pack is installed, Auto works over the installed packs and downloads no
+  additional language packs.
 
 ## Design
 
@@ -119,13 +121,15 @@ Add `tinyasr` as a pinned git dependency in `crates/ytm-android-ffi/Cargo.toml`
   can warm up while the person is speaking. Non-fatal on failure; the later transcription
   reports the real error.
 - `preload_voice_language_id(lid_path: String, vad_path: String)` — same for `tinylid` + VAD.
-- `detect_voice_language(pcm16k_le: Vec<u8>, lid_path: String, vad_path: String, candidates:
-  Vec<String>) -> Result<Option<String>, AndroidCoreError>` — converts PCM, runs `tinylid` with
-  the candidate codes, returns the detected code or `None` for no speech.
-- `transcribe_voice_query(pcm16k_le: Vec<u8>, pack_path: String, vad_path: String,
-  language_code: String, beam: u32) -> Result<String, AndroidCoreError>` — loads/uses the cached
-  pack, runs a `Transcription` over the clip with the chosen language and beam, joins words
-  respecting `Word.join`, trims, and returns the query text.
+- `detect_voice_language(pcm_le: Vec<u8>, sample_rate: u32, lid_path: String, vad_path: String,
+  candidates: Vec<String>) -> Result<Option<String>, AndroidCoreError>` — converts PCM,
+  resamples to 16 kHz if needed, runs `tinylid` with the candidate codes, returns the detected
+  code or `None` for no speech.
+- `transcribe_voice_query(pcm_le: Vec<u8>, sample_rate: u32, pack_path: String, vad_path:
+  String, language_code: String, beam: u32) -> Result<String, AndroidCoreError>` — loads/uses
+  the cached pack, resamples to 16 kHz if needed, runs a `Transcription` over the clip with the
+  chosen language and beam, joins words respecting `Word.join`, trims, and returns the query
+  text.
 - `release_voice_models()` — drops the cached pack and language-ID models (called after deleting
   model files).
 
@@ -138,8 +142,10 @@ Details:
   pinning in this version; tune from the Chromecast measurements.
 - Beam width: 4 by default (TinyASR's default). The parameter lets the app lower it to 1 if TV
   measurements require it; the first release can pass 4.
-- PCM input is mono 16-bit little-endian bytes; reject empty, odd-length, or over-10-second
-  input, convert `i16 -> f32 / 32768.0`. Word joining is a pure helper with unit tests
+- PCM input is mono 16-bit little-endian bytes; reject empty, odd-length, unsupported sample
+  rates, or over-10-second input, convert `i16 -> f32 / 32768.0`. Non-16 kHz input is
+  resampled to 16 kHz in Rust (TinyASR's public resampler or a small tested helper) so devices
+  that refuse 16 kHz capture still work. Word joining is a pure helper with unit tests
   (spacing, `join = true` for CJK, punctuation, empty result).
 - `AndroidCoreError::RequestFailed { reason }` carries load/transcription errors with a concise
   message.
@@ -157,7 +163,8 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
   - preset tag → `(packId, languageCode)`: `en-US` → `(en-es-it-pt, en)`, `vi-VN` → `(vi, vi)`,
     `ja-JP` → `(ja, ja)`, `ko-KR` → `(ko, ko)`, `zh-CN` → `(zh, zh)`, `es-ES` →
     `(en-es-it-pt, es)`, `fr-FR` → `(fr-de, fr)`.
-  - Auto download set: `en-es-it-pt`, `vi`, VAD, `tinylid`.
+  - Auto download set: VAD + `tinylid`, plus `en-es-it-pt` and `vi` **only** when no recognizer
+    pack is installed at all; when at least one pack is installed, Auto adds no language packs.
   - `candidatesForInstalledPacks(installedPackIds)` and `packForLanguage(code)` for language ID.
 - `VoiceModelStore.kt`: files under `<filesDir>/voice-models/`:
   - `packs/<packId>.tzf`, `vad/silero_vad.onnx`, `lid/tinylid.bin`.
@@ -174,11 +181,24 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
 
 ### 3. Capture and flow
 
-- `VoiceQueryCapture.kt`: same `AudioRecord` pattern as `RecognizeSongCapture` at 16 kHz mono
-  PCM16 (source `MIC`), max 8 seconds, 20 ms chunks. A pure `VoiceActivityGate` decides when to
-  auto-stop: stop after ~0.3 s of speech followed by ~1.2 s of silence, or at the 8 s cap;
-  returns PCM bytes and whether speech was heard. A Stop action ends capture early. Missing
-  permission/initialization failures raise a typed exception like `RecognizeSongCapture`.
+- `VoiceQueryCapture.kt`: same `AudioRecord` pattern as `RecognizeSongCapture`, mono PCM16
+  (source `MIC`), max 8 seconds, 20 ms chunks. It tries 16 kHz first and falls back to 44.1 kHz
+  then 48 kHz if the device refuses 16 kHz, like `RecognizeSongCapture`; the captured sample
+  rate is returned and passed to the Rust calls for resampling. A pure `VoiceActivityGate`
+  decides when to auto-stop: stop after ~0.3 s of speech followed by ~1.2 s of silence, or at
+  the 8 s cap; returns PCM bytes, sample rate, and whether speech was heard. A Stop action ends
+  capture early. Missing permission/initialization failures raise a typed exception like
+  `RecognizeSongCapture`.
+- Playback while listening: if music is playing when the microphone opens, pause it and
+  remember that this flow paused it; resume when the flow ends without new playback (cancel,
+  silent result, error, permission denial, download cancel). Resume only if playback is still
+  paused on the same track, so a track the person started meanwhile is never disturbed. If
+  playback was already paused, leave it paused. No ducking in this version: TV speakers leak
+  music into the microphone even at reduced volume, and pause/resume is simpler to get right.
+- One microphone owner at a time: starting a voice query cancels an active Recognize song
+  capture (and closes its dialog), and starting Recognize song cancels an active voice query,
+  transcribe, or model download (closing its dialogs and deleting any `.part` file). The last
+  request wins; a pending permission result applies to the latest request only.
 - Effective engine: `systemRecognizerAvailable` is checked once at Activity start.
   On-device is used when the stored "On-device voice search" switch is on **or** no system
   recognizer exists; otherwise the existing `RecognizerIntent` flow runs unchanged. The mic
@@ -187,23 +207,27 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
 - Language picker stays the same. On selection:
   - System engine: unchanged `launchVoiceSearch(tag)`.
   - On-device engine: `MainViewModel.startVoiceSearch(languageTag)`:
-    1. Compute the missing files for the choice (explicit pack + VAD, or Auto's set). If any
-       are missing, post a download prompt listing items/size; Cancel stops. Confirm downloads
-       with progress, cancel, and retry, then continue.
+    1. Compute the missing files for the choice: explicit language → its pack + VAD; Auto →
+       VAD + `tinylid`, and the English + Vietnamese packs only when no pack is installed yet;
+       otherwise Auto uses whatever packs are installed. If any are missing, post a download
+       prompt listing items/size; Cancel stops. Confirm downloads with progress, cancel, and
+       retry, then continue.
     2. Request `RECORD_AUDIO` if not granted (the existing permission launcher remembers
        whether the pending action is Recognize song or voice search).
-    3. Show the listening dialog (level meter, Stop). On listening start, call
-       `preload_voice_model` (or `preload_voice_language_id` for Auto) on `Dispatchers.IO` so
-       load overlaps the speech.
-    4. When capture ends: empty/silent → toast "Didn't catch that" (new string), no search.
-       Otherwise show "Transcribing…" and run on `Dispatchers.IO`/`Default`: for Auto, call
-       `detect_voice_language` with the installed packs' languages, map the result to its pack
-       and language, then `transcribe_voice_query`; for explicit, call
-       `transcribe_voice_query` with the mapped code. Return to idle before calling
-       `onSpokenQuery(text)`; empty text uses the same "didn't catch that" toast. Errors show a
-       short toast/dialog and leave playback/search alone.
-  - Only one voice query or download runs at a time; dismissing cancels the job and releases
-    the recorder. Rotation is safe because the ViewModel owns the flow.
+    3. Show the listening dialog (level meter, Stop), pausing playback if it was playing. On
+       listening start, call `preload_voice_model` (or `preload_voice_language_id` for Auto) on
+       `Dispatchers.IO` so load overlaps the speech.
+    4. When capture ends: empty/silent → toast "Didn't catch that" (new string), no search,
+       resume if this flow paused playback. Otherwise show "Transcribing…" and run on
+       `Dispatchers.IO`/`Default`: for Auto, call `detect_voice_language` with the installed
+       packs' languages, map the result to its pack and language, then
+       `transcribe_voice_query`; for explicit, call `transcribe_voice_query` with the mapped
+       code and the captured sample rate. Return to idle (resuming paused playback) before
+       calling `onSpokenQuery(text)`; empty text uses the same "didn't catch that" toast.
+       Errors show a short toast/dialog and leave search alone.
+  - Only one voice query, download, or song recognition runs at a time (see the microphone
+    ownership rule above); dismissing cancels the job and releases the recorder. Rotation is
+    safe because the ViewModel owns the flow.
 - New composables/dialogs (phone, TV, and car shells share them, mirroring the Recognize song
   dialog): download confirm/progress, listening (level + Stop, D-pad focusable), transcribing.
   All new text goes in `res/values/strings.xml`.
@@ -231,11 +255,13 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
 | SHA-256 mismatch | Delete temp, show failure; pack stays not installed. |
 | Low storage | Refuse before download and say how much is needed. |
 | Download cancelled or app killed | `.part` deleted now or cleaned next start; final files untouched. |
-| Permission denied | Toast explaining voice search needs the microphone; nothing recorded. |
-| Microphone init failure | Same kind of unavailable message as Recognize song. |
-| Silence / empty transcript | "Didn't catch that" toast; query and playback unchanged. |
-| Model load/transcription error | Toast with the reason; search and playback unchanged. |
-| Auto detects nothing | "Didn't catch that"; no search. |
+| Permission denied | Toast explaining voice search needs the microphone; nothing recorded; resume if this flow paused playback. |
+| Microphone init failure | Same kind of unavailable message as Recognize song; resume if this flow paused playback. |
+| 16 kHz capture refused | Capture retries 44.1 kHz then 48 kHz; Rust resamples to 16 kHz. |
+| Silence / empty transcript | "Didn't catch that" toast; query unchanged; resume if this flow paused playback. |
+| Model load/transcription error | Toast with the reason; search unchanged; resume if this flow paused playback. |
+| Auto detects nothing | "Didn't catch that"; no search; resume if this flow paused playback. |
+| Voice query and Recognize song overlap | The latest request wins; the other is cancelled and its dialog closed. |
 
 ## Testing and verification
 
@@ -270,6 +296,6 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
 
 - Exact UI layout/typography of the new dialogs and the level meter.
 - Exact voice-activity RMS thresholds and timing constants (within the bounds above).
-- Rust cache data structures and error wording.
+- Rust cache data structures, resampler implementation details, and error wording.
 - Whether to split the work into separate PRs (suggested: Rust engine + build; model store +
   settings/docs; capture + flow + UI).
