@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import com.ytmrs.android.auth.SessionStore
+import com.ytmrs.android.auth.proxyForRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,8 +25,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.URI
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -382,7 +381,7 @@ class AppUpdater private constructor(private val appContext: Context) {
     // ---- HTTP ----
 
     private fun openConnection(url: String, api: Boolean): HttpURLConnection {
-        val connection = URI(url).toURL().openConnection(proxyForRequest()) as HttpURLConnection
+        val connection = URI(url).toURL().openConnection(proxyForRequest(appContext, sessionStore)) as HttpURLConnection
         connection.connectTimeout = 10_000
         connection.readTimeout = 30_000
         connection.instanceFollowRedirects = true
@@ -399,36 +398,6 @@ class AppUpdater private constructor(private val appContext: Context) {
 
     private fun githubToken(): String? =
         runCatching { System.getenv(TOKEN_VAR) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-
-    private fun proxyForRequest(): Proxy {
-        val mode = runCatching { sessionStore.getProxyMode() }.getOrDefault("off")
-        val spec = when (mode) {
-            "custom" -> runCatching { sessionStore.getProxyUrl() }.getOrDefault("")
-            "system" -> systemProxySpec()
-            else -> null
-        }
-        return parseProxy(spec) ?: Proxy.NO_PROXY
-    }
-
-    private fun systemProxySpec(): String? = runCatching {
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        @Suppress("DEPRECATION")
-        val proxy = cm.defaultProxy ?: return null
-        val host = proxy.host ?: return null
-        if (proxy.port > 0) "http://$host:${proxy.port}" else null
-    }.getOrNull()
-
-    private fun parseProxy(spec: String?): Proxy? {
-        val text = spec?.trim().orEmpty()
-        if (text.isEmpty()) return null
-        val withScheme = if (text.contains("://")) text else "http://$text"
-        return runCatching {
-            val uri = URI(withScheme)
-            val host = uri.host ?: return null
-            val port = if (uri.port > 0) uri.port else 80
-            Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
-        }.getOrNull()
-    }
 
     private fun fetchText(url: String, api: Boolean, maxBytes: Long = 8L * 1024 * 1024): String {
         val conn = openConnection(url, api)
