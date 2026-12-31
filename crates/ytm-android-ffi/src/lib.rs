@@ -10,6 +10,8 @@ use ytm_core::{CoreEngine, CorePaths};
 
 uniffi::setup_scaffolding!();
 
+pub mod voice;
+
 static CORE: OnceLock<CoreEngine> = OnceLock::new();
 
 #[derive(Debug, uniffi::Error)]

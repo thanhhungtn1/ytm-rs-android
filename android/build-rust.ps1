@@ -56,6 +56,14 @@ if ($Release) {
     $ndkArgs += "--release"
 }
 
+# TinyASR's ARMv7 path uses NEON assembly; the bare armv7 target does not enable it.
+$neonFlag = "-C target-feature=+neon"
+if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS)) {
+    $env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS = $neonFlag
+} else {
+    $env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS = "$($env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS) $neonFlag"
+}
+
 Write-Host "Running: cargo $($ndkArgs -join ' ')"
 & cargo @ndkArgs
 if ($LASTEXITCODE -ne 0) {
