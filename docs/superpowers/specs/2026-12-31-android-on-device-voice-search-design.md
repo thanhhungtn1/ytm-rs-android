@@ -11,12 +11,13 @@ Voice search in the Android app launches the system recognizer through `Recogniz
 Devices without a recognizer (AOSP TV boxes, aftermarket head units, emulators without Google
 apps) get no mic at all, and even where the system recognizer exists the audio is handled by a
 system/cloud service. The goal is on-device speech recognition for voice search so it works on
-any device and can run fully offline after a one-time model download.
+any device and can run fully offline once the needed model files are downloaded. Tapping the
+mic starts listening immediately and the spoken language is detected automatically.
 
 The chosen engine is [TinyASR](https://github.com/dkaraush/tinyasr) (pinned commit
 `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, 2026-12-29): a dependency-free Rust library with
 INT4 Zipformer models, ~30–38 MiB per language pack, built-in Silero VAD, `tinylid` spoken
-language identification, and all seven existing picker languages covered:
+language identification, and all seven app languages covered:
 
 | Pack (`models/<name>.tzf.gz`) | Languages | Download | SHA-256 (gz, from HF LFS) |
 | --- | --- | ---: | --- |
@@ -39,10 +40,14 @@ used (paragraph splitting is irrelevant to a short query).
   forced on any device, using TinyASR fully on device.
 - Spoken text goes through the existing `MainViewModel.onSpokenQuery` path: Search opens, the
   query runs, and it is saved in recent searches exactly like a system-recognizer query.
-- Explicit language picks use that language's pack and skip language detection. "Auto" uses
-  `tinylid` across the languages of installed packs.
-- Model packs download on demand with a size/disk-space check, progress, cancel/retry, SHA-256
-  verification, and a delete-all action. Nothing is bundled in the APK.
+- Tapping the mic or the TV remote Search key starts listening right away; the spoken language
+  is detected automatically with `tinylid` across the seven app languages, with no picker step.
+  An explicit language can still be pinned in Settings as an optional override; it skips
+  detection.
+- Model files download on demand with a size/disk-space check, progress, cancel/retry, SHA-256
+  verification, and a delete-all action. Only the ~6 MB language detection files are fetched
+  before the first query; a language pack is fetched only once that language is spoken or
+  pinned. Nothing is bundled in the APK.
 - The existing system recognizer flow stays the default where a recognizer exists; the mic and
   the TV remote Search key keep their current entry points.
 - Audio never leaves the device. The only network use is downloading model files.
@@ -63,7 +68,7 @@ used (paragraph splitting is irrelevant to a short query).
 - No model binaries in the APK or a hidden background download.
 - No new Gradle dependency, no ONNX Runtime/JNI library, and no second ASR runtime.
 - No uploading or transmitting recorded audio anywhere.
-- No regression of system voice search, language picker order, or the TV Search key.
+- No regression of system voice search or the TV Search key.
 
 ## Constraints and verified facts
 
@@ -87,8 +92,8 @@ used (paragraph splitting is irrelevant to a short query).
   short-query latency and memory on the Chromecast must still be measured.
 - Existing pieces to reuse: `RECORD_AUDIO` is declared; `RecognizeSongCapture.kt` is the
   16 kHz mono `AudioRecord` pattern; `AppUpdater.kt` shows `HttpURLConnection` with the app's
-  proxy settings; `SessionStore` stores voice language; `YtmVoiceSearchLanguageDialog` and the
-  language picker order (English, Vietnamese, Auto, then the rest) stay.
+  proxy settings; `SessionStore` stores the voice language; the seven language presets and the
+  Settings language choices stay. The mic-flow `YtmVoiceSearchLanguageDialog` picker is removed.
 
 ## Approaches considered
 
@@ -103,11 +108,9 @@ used (paragraph splitting is irrelevant to a short query).
 - **Moonshine Android AAR.** Fast streaming SDK, but no French, Korean under a non-commercial
   license, no language detection, and it adds an ONNX Runtime AAR outside the Rust core.
 - **Model delivery:** bundle vs download. Chosen: download on demand. Bundling adds 32–80+ MB to
-  the universal APK for languages a person may never use. Chosen download set: explicit
-  language → its pack + shared VAD if missing; Auto → VAD + `tinylid` if missing, plus the
-  English and Vietnamese packs (about 75 MB total) only when no recognizer pack is installed
-  yet. Once any pack is installed, Auto works over the installed packs and downloads no
-  additional language packs.
+  the universal APK for languages a person may never use. First Auto use fetches only VAD +
+  `tinylid` (~6 MB); the pack for a language is downloaded after speech is detected in it (or
+  when a language is pinned in Settings). Nothing is fetched for languages never spoken.
 
 ## Design
 
@@ -121,10 +124,11 @@ Add `tinyasr` as a pinned git dependency in `crates/ytm-android-ffi/Cargo.toml`
   can warm up while the person is speaking. Non-fatal on failure; the later transcription
   reports the real error.
 - `preload_voice_language_id(lid_path: String, vad_path: String)` — same for `tinylid` + VAD.
-- `detect_voice_language(pcm_le: Vec<u8>, sample_rate: u32, lid_path: String, vad_path: String,
-  candidates: Vec<String>) -> Result<Option<String>, AndroidCoreError>` — converts PCM,
-  resamples to 16 kHz if needed, runs `tinylid` with the candidate codes, returns the detected
-  code or `None` for no speech.
+- `VoiceLanguageGuess { language_code: String, probability: f32 }` record, returned by
+  `detect_voice_language(pcm_le: Vec<u8>, sample_rate: u32, lid_path: String, vad_path: String,
+  candidates: Vec<String>) -> Result<Option<VoiceLanguageGuess>, AndroidCoreError>` — converts
+  PCM, resamples to 16 kHz if needed, runs `tinylid` with the candidate codes, and returns the
+  detected code and its probability (`None` for no speech).
 - `transcribe_voice_query(pcm_le: Vec<u8>, sample_rate: u32, pack_path: String, vad_path:
   String, language_code: String, beam: u32) -> Result<String, AndroidCoreError>` — loads/uses
   the cached pack, resamples to 16 kHz if needed, runs a `Transcription` over the clip with the
@@ -163,9 +167,12 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
   - preset tag → `(packId, languageCode)`: `en-US` → `(en-es-it-pt, en)`, `vi-VN` → `(vi, vi)`,
     `ja-JP` → `(ja, ja)`, `ko-KR` → `(ko, ko)`, `zh-CN` → `(zh, zh)`, `es-ES` →
     `(en-es-it-pt, es)`, `fr-FR` → `(fr-de, fr)`.
-  - Auto download set: VAD + `tinylid`, plus `en-es-it-pt` and `vi` **only** when no recognizer
-    pack is installed at all; when at least one pack is installed, Auto adds no language packs.
-  - `candidatesForInstalledPacks(installedPackIds)` and `packForLanguage(code)` for language ID.
+  - Auto detection candidates: the seven app language codes `en`, `vi`, `ja`, `ko`, `zh`, `es`,
+    `fr`. `packForLanguage(code)` maps a detected code to its pack; `packForLanguageTag(tag)`
+    maps an explicit Settings choice.
+  - Download sets: explicit language → its pack + VAD; Auto before listening → VAD + `tinylid`
+    (~6 MB) only; after detection, the detected language's pack if it is not installed. No
+    language pack is downloaded before the person speaks.
 - `VoiceModelStore.kt`: files under `<filesDir>/voice-models/`:
   - `packs/<packId>.tzf`, `vad/silero_vad.onnx`, `lid/tinylid.bin`.
   - `isInstalled(...)` checks the final file exists and is non-empty; temp files are named
@@ -201,45 +208,57 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
   request wins; a pending permission result applies to the latest request only.
 - Effective engine: `systemRecognizerAvailable` is checked once at Activity start.
   On-device is used when the stored "On-device voice search" switch is on **or** no system
-  recognizer exists; otherwise the existing `RecognizerIntent` flow runs unchanged. The mic
-  and TV Search key are always available now because packs can be downloaded (previously hidden
-  without a recognizer); if offline with no models the flow reports that download is needed.
-- Language picker stays the same. On selection:
-  - System engine: unchanged `launchVoiceSearch(tag)`.
-  - On-device engine: `MainViewModel.startVoiceSearch(languageTag)`:
-    1. Compute the missing files for the choice: explicit language → its pack + VAD; Auto →
-       VAD + `tinylid`, and the English + Vietnamese packs only when no pack is installed yet;
-       otherwise Auto uses whatever packs are installed. If any are missing, post a download
-       prompt listing items/size; Cancel stops. Confirm downloads with progress, cancel, and
-       retry, then continue.
+  recognizer exists; otherwise the existing `RecognizerIntent` flow runs. The mic and TV Search
+  key are always available now because models can be downloaded (previously hidden without a
+  recognizer); if offline with no models the flow reports that a download is needed.
+- No language picker in the mic flow. Tapping the mic, the TV Search key, or a search pill's mic
+  calls `requestVoiceSearch()` directly; the saved Settings value `voiceSearchLanguage` chooses
+  the mode: null = Auto (default), any preset tag = pinned language.
+  - System engine: launch `voiceSearchIntent` with the saved tag as today (null = device
+    default / Android 14+ system detection).
+  - On-device engine: `MainViewModel.startVoiceSearch()`:
+    1. Ensure prerequisites: Auto → VAD + `tinylid`; explicit → that language's pack + VAD. If
+       any are missing, post a download prompt listing items/size; Cancel stops. Confirm
+       downloads with progress, cancel, and retry, then continue. The first Auto use therefore
+       asks for ~6 MB; language packs are only fetched after a language is spoken or pinned.
     2. Request `RECORD_AUDIO` if not granted (the existing permission launcher remembers
        whether the pending action is Recognize song or voice search).
     3. Show the listening dialog (level meter, Stop), pausing playback if it was playing. On
-       listening start, call `preload_voice_model` (or `preload_voice_language_id` for Auto) on
+       listening start, preload `tinylid` + VAD for Auto (or the pinned pack + VAD) on
        `Dispatchers.IO` so load overlaps the speech.
-    4. When capture ends: empty/silent → toast "Didn't catch that" (new string), no search,
-       resume if this flow paused playback. Otherwise show "Transcribing…" and run on
-       `Dispatchers.IO`/`Default`: for Auto, call `detect_voice_language` with the installed
-       packs' languages, map the result to its pack and language, then
-       `transcribe_voice_query`; for explicit, call `transcribe_voice_query` with the mapped
-       code and the captured sample rate. Return to idle (resuming paused playback) before
-       calling `onSpokenQuery(text)`; empty text uses the same "didn't catch that" toast.
-       Errors show a short toast/dialog and leave search alone.
+    4. When capture ends: no speech → toast "Didn't catch that" (new string), no search, resume
+       playback if this flow paused it, return to idle. Otherwise:
+       - Pinned language: go to step 5 with its pack and language code.
+       - Auto: show a brief identifying/transcribing state and call `detect_voice_language` with
+         the seven app codes. `None` → "Didn't catch that", resume, no search. A detected code
+         whose pack is installed → step 5. A detected code whose pack is missing → show a
+         prompt naming the detected language and its download size (for example "Japanese —
+         download 39 MB"); Cancel discards the clip, resumes playback, and returns to idle;
+         Confirm downloads the pack (progress/cancel/retry) while the clip (≤ 8 s PCM16, ≤ 256
+         KB) stays in memory, then continues to step 5.
+    5. Call `transcribe_voice_query` with the clip, sample rate, pack, VAD, language code, and
+       beam. Return to idle (resuming paused playback) before calling `onSpokenQuery(text)`;
+       empty text uses the same "didn't catch that" toast. Errors show a short toast/dialog and
+       leave search alone.
   - Only one voice query, download, or song recognition runs at a time (see the microphone
-    ownership rule above); dismissing cancels the job and releases the recorder. Rotation is
-    safe because the ViewModel owns the flow.
+    ownership rule above); dismissing cancels the job, discards any held clip, and releases the
+    recorder. Rotation is safe because the ViewModel owns the flow.
 - New composables/dialogs (phone, TV, and car shells share them, mirroring the Recognize song
-  dialog): download confirm/progress, listening (level + Stop, D-pad focusable), transcribing.
-  All new text goes in `res/values/strings.xml`.
+  dialog): download confirm/progress, detected-language pack prompt, listening (level + Stop,
+  D-pad focusable), transcribing. All new text goes in `res/values/strings.xml`.
 - Model packs are verified before each use by existence/size; `tinyasr` itself validates the
   loaded model format and returns a clear error.
 
 ### 4. Settings, privacy, and attribution
 
-- Settings › Language & region gets a "Voice search" card: an "On-device voice search" switch
-  (stored in `SessionStore`; on and non-toggleable when the device has no system recognizer)
-  and, when models are installed, a "Downloaded voice models" row showing total size with a
-  confirmed Delete action. State is refreshed after download/delete.
+- Settings › Language & region's existing voice-search language chips become an optional
+  override (Auto first and default; presets after), and the page gets a "Voice search" card:
+  an "On-device voice search" switch (stored in `SessionStore`; on and non-toggleable when the
+  device has no system recognizer) and, when models are installed, a "Downloaded voice models"
+  row showing total size with a confirmed Delete action. State is refreshed after
+  download/delete.
+- Remove the mic-flow `YtmVoiceSearchLanguageDialog` and the picker-only helpers/tests; other
+  callers move to the direct flow.
 - Docs updated where they claim the microphone is only for Recognize song and list network
   services: `PRIVACY.md`, `README.md` (Android features line and privacy paragraph), and
   `PRODUCT.md`. State that on-device voice search records and transcribes on the device, that
@@ -261,6 +280,8 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
 | Silence / empty transcript | "Didn't catch that" toast; query unchanged; resume if this flow paused playback. |
 | Model load/transcription error | Toast with the reason; search unchanged; resume if this flow paused playback. |
 | Auto detects nothing | "Didn't catch that"; no search; resume if this flow paused playback. |
+| Detected language's pack is missing | Prompt naming the language and download size; the clip stays in memory; Cancel discards the clip and resumes playback. |
+| Download fails while holding a clip | Prompt shows failure and Retry; Cancel discards the clip and resumes playback. |
 | Voice query and Recognize song overlap | The latest request wins; the other is cancelled and its dialog closed. |
 
 ## Testing and verification
@@ -271,17 +292,23 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
   inside `crates/` since `ytm-android-ffi` is a separate workspace). `android/build-rust.ps1`
   must build all three ABIs and regenerate the UniFFI Kotlin bindings.
 - Kotlin JVM tests (`VoiceModelLogicTest.kt`): catalog covers every preset and pack language;
-  tag→pack/code mapping; Auto candidate list and pack lookup; install-set computation for
-  explicit vs Auto; download-set math; and the `VoiceActivityGate` stop decisions at its
-  thresholds. Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` in `android/`.
+  tag→pack/code mapping; Auto candidate list (seven codes) and detected-code→pack lookup;
+  prerequisite vs post-detection download sets; pinned mapping; and the `VoiceActivityGate` stop
+  decisions at its thresholds. Run `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` in
+  `android/`.
 - Device check on the Chromecast with the **release** APK (`:app:assembleRelease`, `adb install
-  -r -d`, launch): turn on On-device voice search, download English, speak "daft punk" and a
-  song title, confirm Search results and recent searches; test TV Search key; test Auto after
-  installing Vietnamese; test airplane mode after download; delete models and test re-download.
-  Record cold pack load time, transcription time after stop for 3 s and 6 s queries, and peak
-  memory (`dumpsys meminfo`). If a 3 s query is not usable on the Chromecast, try beam 1 and
-  thread tuning and report numbers before treating the feature as done.
-- If a phone is available, check one phone flow (explicit English and Auto) as well.
+  -r -d`, launch): turn on On-device voice search; the first mic tap should prompt for the ~6 MB
+  language detection files with no picker; speak "daft punk" in English and confirm Search
+  results and recent searches; test the TV Search key; speak a language whose pack is missing
+  (for example Japanese) and confirm the detected-language download prompt, then transcribe the
+  same clip after download; install Vietnamese and confirm Auto switches between English and
+  Vietnamese; test airplane mode after downloads; delete models and test re-download. Record
+  detection results for short song-title queries in each installed language, cold load time,
+  transcription time after stop for 3 s and 6 s queries, and peak memory (`dumpsys meminfo`).
+  If a 3 s query is not usable on the Chromecast, try beam 1 and thread tuning and report
+  numbers before treating the feature as done.
+- If a phone is available, check one phone flow (Auto in English and one other language, plus a
+  pinned language) as well.
 
 ## Open risks
 
@@ -290,7 +317,11 @@ limit if Cargo rejects per-target rustflags when several `-t` targets are passed
 - License provenance discussion is open upstream; both possible licenses are compatible with
   this app. Attribution/notice is included either way.
 - ARMv7 performance and memory on a 2 GB Chromecast are unmeasured; this is the main unknown
-  and is checked before declarations of done.
+  and is checked before declarations of done. `tinylid`'s 4 MB file dequantizes to roughly
+  31 MB RAM while loaded, which adds to the memory floor while a query runs.
+- `tinylid` runs on a 4-bit Whisper-tiny encoder and may misdetect very short song-title
+  queries. Detection returns the probability so device trials can tune a confidence fallback;
+  the Settings language pin is the escape hatch for anyone who wants detection skipped.
 
 ## Decisions left to the builder
 
