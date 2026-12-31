@@ -1,5 +1,12 @@
 package com.ytmrs.android.ui
 
+import com.ytmrs.android.voice.InsufficientSpaceException
+
+enum class VoiceDownloadFailure { Space, Network }
+
+fun voiceDownloadFailure(error: Throwable?): VoiceDownloadFailure =
+    if (error is InsufficientSpaceException) VoiceDownloadFailure.Space else VoiceDownloadFailure.Network
+
 sealed interface VoiceDownloadTarget {
     data object DetectionSetup : VoiceDownloadTarget
 
@@ -16,7 +23,7 @@ sealed interface VoiceQueryState {
         val target: VoiceDownloadTarget,
         val totalBytes: Long,
         val downloadedBytes: Long? = null,
-        val failed: Boolean = false,
+        val failure: VoiceDownloadFailure? = null,
     ) : VoiceQueryState
 
     data class Listening(

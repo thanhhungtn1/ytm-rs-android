@@ -19,6 +19,9 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
+/** There isn't room on disk for the requested model files. */
+class InsufficientSpaceException : IOException("Not enough free space")
+
 /**
  * Stores downloaded TinyASR model files under [rootDir] and downloads them on
  * demand, verifying each gzip file's SHA-256 before unpacking it atomically.
@@ -62,9 +65,10 @@ class VoiceModelStore(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (files.isEmpty()) return@withContext Result.success(Unit)
+        rootDir.mkdirs()
         val total = files.sumOf { it.compressedBytes }
         if (usableSpace() < total * 2) {
-            return@withContext Result.failure(IOException("Not enough free space"))
+            return@withContext Result.failure(InsufficientSpaceException())
         }
         try {
             var completed = 0L

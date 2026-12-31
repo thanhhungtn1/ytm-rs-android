@@ -2042,7 +2042,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshVoiceModelsBytes()
                 return true
             }
+            val error = result.exceptionOrNull()
+            Log.i(VOICE_LOG_TAG, "download failed: ${error?.message}")
             if (generation != voiceGeneration) return false
+            val failure = voiceDownloadFailure(error)
             _ui.update { state ->
                 if (generation == voiceGeneration) {
                     state.copy(
@@ -2050,7 +2053,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             target = target,
                             totalBytes = total,
                             downloadedBytes = total,
-                            failed = true,
+                            failure = failure,
                         ),
                     )
                 } else {

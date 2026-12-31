@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.ytmrs.android.R
+import com.ytmrs.android.ui.VoiceDownloadFailure
 import com.ytmrs.android.ui.VoiceDownloadTarget
 import com.ytmrs.android.ui.VoiceQueryState
 import com.ytmrs.android.ui.theme.YtmTokens
@@ -71,7 +72,7 @@ fun YtmVoiceQueryDialog(
     val downloading = state as? VoiceQueryState.Download
     val listening = state as? VoiceQueryState.Listening
     val transcribing = state as? VoiceQueryState.Transcribing
-    val failed = downloading?.failed == true
+    val failed = downloading?.failure != null
     val confirmState = downloading != null && downloading.downloadedBytes == null && !failed
     val title = when {
         downloading != null -> when (val target = downloading.target) {
@@ -88,6 +89,8 @@ fun YtmVoiceQueryDialog(
         else -> ""
     }
     val line = when {
+        downloading != null && downloading.failure == VoiceDownloadFailure.Space ->
+            stringResource(R.string.voice_search_download_no_space, shortSize(downloading.totalBytes * 2))
         downloading != null && failed -> stringResource(R.string.voice_search_download_failed)
         downloading != null && confirmState -> when (val target = downloading.target) {
             is VoiceDownloadTarget.DetectionSetup ->

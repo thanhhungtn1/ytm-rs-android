@@ -1,5 +1,6 @@
 package com.ytmrs.android
 
+import com.ytmrs.android.voice.InsufficientSpaceException
 import com.ytmrs.android.voice.VoiceModelFile
 import com.ytmrs.android.voice.VoiceModelStore
 import kotlinx.coroutines.runBlocking
@@ -69,8 +70,21 @@ class VoiceModelStoreTest {
         TestServer(gz).use { server ->
             val requests = server.requestCount
             val store = VoiceModelStore(tempDir, baseUrl = server.baseUrl, usableSpace = { 1L })
-            assertTrue(store.ensure(listOf(testFile("small", gz))) { _, _ -> }.isFailure)
+            val result = store.ensure(listOf(testFile("small", gz))) { _, _ -> }
+            assertTrue(result.exceptionOrNull() is InsufficientSpaceException)
             assertEquals(requests, server.requestCount)
+        }
+    }
+
+    @Test fun ensure_createsMissingRootDirectoryBeforeSpaceCheck() = runBlocking {
+        val gz = gzip("hello voice")
+        val file = testFile("fresh", gz)
+        TestServer(gz).use { server ->
+            val nested = File(tempDir, "nested/voice-models")
+            assertFalse(nested.exists())
+            val store = VoiceModelStore(nested, baseUrl = server.baseUrl)
+            store.ensure(listOf(file)) { _, _ -> }.getOrThrow()
+            assertEquals("hello voice", File(nested, "fresh.tzf").readText())
         }
     }
 

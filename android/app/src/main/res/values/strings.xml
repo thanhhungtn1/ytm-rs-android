@@ -22,6 +22,7 @@
     <string name="voice_search_download_pack_message">Download the %1$s voice model (%2$s) to search in this language?</string>
     <string name="voice_search_download_progress">Downloading… %1$s of %2$s</string>
     <string name="voice_search_download_failed">Download failed. Check your connection.</string>
+    <string name="voice_search_download_no_space">Not enough free space. Free up %1$s and try again.</string>
     <string name="voice_search_download">Download</string>
     <string name="voice_search_retry">Retry</string>
     <string name="voice_search_cancel">Cancel</string>

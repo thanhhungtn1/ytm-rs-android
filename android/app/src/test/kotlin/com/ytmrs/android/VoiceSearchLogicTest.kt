@@ -1,5 +1,8 @@
 package com.ytmrs.android
 
+import com.ytmrs.android.ui.VoiceDownloadFailure
+import com.ytmrs.android.ui.voiceDownloadFailure
+import com.ytmrs.android.voice.InsufficientSpaceException
 import com.ytmrs.android.voice.VOICE_LANGUAGE_PRESETS
 import com.ytmrs.android.voice.firstSpokenQuery
 import com.ytmrs.android.voice.resolveVoiceIntentConfig
@@ -79,5 +82,12 @@ class VoiceSearchLogicTest {
     @Test
     fun systemRecognizerStaysDefaultWhenAvailableAndSwitchOff() {
         assertFalse(shouldUseOnDeviceVoiceSearch(onDeviceSetting = false, systemRecognizerAvailable = true))
+    }
+
+    @Test
+    fun voiceDownloadFailure_distinguishesSpaceFromNetwork() {
+        assertEquals(VoiceDownloadFailure.Space, voiceDownloadFailure(InsufficientSpaceException()))
+        assertEquals(VoiceDownloadFailure.Network, voiceDownloadFailure(java.io.IOException("offline")))
+        assertEquals(VoiceDownloadFailure.Network, voiceDownloadFailure(null))
     }
 }
